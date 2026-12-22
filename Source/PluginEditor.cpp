@@ -1,516 +1,685 @@
 #include "PluginEditor.h"
 #include <cmath>
 
-using namespace solen::Palette;
+using namespace solen;
 
-// ============================================================================
-// LiveScopeComponent
-// ============================================================================
-LiveScopeComponent::LiveScopeComponent(const solen::ScopeBuffer& buf)
-    : scope_(buf)
+namespace {
+void fillComboFromParam(juce::AudioProcessorValueTreeState& apvts, const char* id, juce::ComboBox& box)
 {
-    startTimerHz(30);
-}
-
-void LiveScopeComponent::timerCallback()
-{
-    refreshFromScope();
-}
-
-void LiveScopeComponent::refreshFromScope()
-{
-    scope_.copyLatest(samples_.data(), static_cast<int>(samples_.size()));
-    repaint();
-}
-
-void LiveScopeComponent::paint(juce::Graphics& g)
-{
-    const auto r = getLocalBounds().toFloat();
-    g.setColour(scopeBg);
-    g.fillRoundedRectangle(r, 7.0f);
-    g.setColour(panelBorder);
-    g.drawRoundedRectangle(r.reduced(0.5f), 7.0f, 1.1f);
-
-    const auto inner = r.reduced(7.0f, 6.0f);
-    const float midY = inner.getCentreY();
-
-    g.setColour(scopeGrid);
-    g.drawHorizontalLine(static_cast<int>(midY), inner.getX(), inner.getRight());
-    g.drawHorizontalLine(static_cast<int>(inner.getY() + inner.getHeight() * 0.25f), inner.getX(), inner.getRight());
-    g.drawHorizontalLine(static_cast<int>(inner.getY() + inner.getHeight() * 0.75f), inner.getX(), inner.getRight());
-
-    juce::Path wave;
-    const int n = static_cast<int>(samples_.size());
-    for (int i = 0; i < n; ++i) {
-        const float x = inner.getX() + (static_cast<float>(i) / static_cast<float>(n - 1)) * inner.getWidth();
-        const float y = midY - std::clamp(samples_[static_cast<size_t>(i)], -1.0f, 1.0f) * (inner.getHeight() * 0.44f);
-        if (i == 0) wave.startNewSubPath(x, y);
-        else        wave.lineTo(x, y);
+    box.clear(juce::dontSendNotification);
+    if (auto* p = dynamic_cast<juce::AudioParameterChoice*>(apvts.getParameter(id))) {
+        for (int i = 0; i < p->choices.size(); ++i)
+            box.addItem(p->choices[i], i + 1);
     }
-
-    g.setColour(terracottaHi.withAlpha(0.25f));
-    g.strokePath(wave, juce::PathStrokeType(3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(terracottaHi);
-    g.strokePath(wave, juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    g.setColour(bgCream.withAlpha(0.65f));
-    g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    g.drawText("OUTPUT SCOPE", inner.toNearestInt().removeFromTop(12), juce::Justification::topRight, false);
 }
 
-// ============================================================================
-// WavetableDisplayComponent
-// ============================================================================
-WavetableDisplayComponent::WavetableDisplayComponent(XoxicoaSolenProcessor& proc)
-    : processor_(proc)
+void drawCard(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title = {})
 {
-    refreshNow();
-    startTimerHz(20);
-}
-
-void WavetableDisplayComponent::timerCallback()
-{
-    auto& apvts = processor_.getAPVTS();
-    const int src   = static_cast<int>(apvts.getRawParameterValue(solen::ParamID::osc1WtSource)->load());
-    const int table = static_cast<int>(apvts.getRawParameterValue(solen::ParamID::osc1Table)->load());
-    const int wave  = static_cast<int>(apvts.getRawParameterValue(solen::ParamID::osc1Wave)->load());
-    const float pos = apvts.getRawParameterValue(solen::ParamID::osc1WtPos)->load();
-    const uint64_t rev = processor_.getPatchRevision();
-
-    if (src != lastSrc_ || table != lastTable_ || wave != lastWave_ || std::abs(pos - lastPos_) > 0.002f || rev != lastRev_)
-        refreshNow();
-}
-
-void WavetableDisplayComponent::refreshNow()
-{
-    auto& apvts = processor_.getAPVTS();
-    lastSrc_   = static_cast<int>(apvts.getRawParameterValue(solen::ParamID::osc1WtSource)->load());
-    lastTable_ = static_cast<int>(apvts.getRawParameterValue(solen::ParamID::osc1Table)->load());
-    lastWave_  = static_cast<int>(apvts.getRawParameterValue(solen::ParamID::osc1Wave)->load());
-    lastPos_   = apvts.getRawParameterValue(solen::ParamID::osc1WtPos)->load();
-    lastRev_   = processor_.getPatchRevision();
-
-    processor_.copyCurrentPreviewWave(wave_.data(), static_cast<int>(wave_.size()));
-    repaint();
-}
-
-void WavetableDisplayComponent::paint(juce::Graphics& g)
-{
-    const auto r = getLocalBounds().toFloat();
-    g.setColour(scopeBg);
-    g.fillRoundedRectangle(r, 7.0f);
-    g.setColour(panelBorder);
-    g.drawRoundedRectangle(r.reduced(0.5f), 7.0f, 1.1f);
-
-    const auto inner = r.reduced(7.0f, 6.0f);
-    const float midY = inner.getCentreY() + 3.0f;
-
-    g.setColour(scopeGrid);
-    g.drawHorizontalLine(static_cast<int>(midY), inner.getX(), inner.getRight());
-
-    juce::Path path;
-    const int n = static_cast<int>(wave_.size());
-    for (int i = 0; i < n; ++i) {
-        const float x = inner.getX() + (static_cast<float>(i) / static_cast<float>(n - 1)) * inner.getWidth();
-        const float y = midY - std::clamp(wave_[static_cast<size_t>(i)], -1.1f, 1.1f) * (inner.getHeight() * 0.36f);
-        if (i == 0) path.startNewSubPath(x, y);
-        else        path.lineTo(x, y);
+    g.setColour(Palette::panelBg);
+    g.fillRoundedRectangle(r.toFloat(), 8.0f);
+    g.setColour(Palette::panelBorder);
+    g.drawRoundedRectangle(r.toFloat(), 8.0f, 1.0f);
+    if (title.isNotEmpty()) {
+        g.setColour(Palette::inkDark);
+        g.setFont(juce::FontOptions(11.5f).withStyle("Bold"));
+        g.drawText(title, r.getX() + 10, r.getY() + 6, r.getWidth() - 20, 16, juce::Justification::centredLeft);
     }
-
-    g.setColour(terracotta.withAlpha(0.28f));
-    g.strokePath(path, juce::PathStrokeType(3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(bgCream);
-    g.strokePath(path, juce::PathStrokeType(1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    g.setColour(bgCream.withAlpha(0.65f));
-    g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    const juce::String tag = (lastSrc_ == 1) ? "GENERATED WT" : "WAVETABLE";
-    g.drawText(tag, inner.toNearestInt().removeFromTop(12), juce::Justification::topLeft, false);
-    g.drawText("POS " + juce::String(static_cast<int>(std::round(lastPos_ * 100.0f))) + "%",
-               inner.toNearestInt().removeFromTop(12), juce::Justification::topRight, false);
 }
+} // namespace
 
 // ============================================================================
-// FilterDisplayComponent
+// ModKnob
 // ============================================================================
-FilterDisplayComponent::FilterDisplayComponent(juce::AudioProcessorValueTreeState& apvts)
-    : apvts_(apvts)
+XoxicoaSolenEditor::ModKnob::ModKnob(XoxicoaSolenProcessor& proc, const juce::String& label,
+                                     const char* paramId, ModDest modDest)
+    : proc_(proc), modDest_(modDest)
 {
-    pType_  = apvts_.getRawParameterValue(solen::ParamID::fltType);
-    pSplit_ = apvts_.getRawParameterValue(solen::ParamID::fltSplitMode);
-    pCut_   = apvts_.getRawParameterValue(solen::ParamID::fltCutoff);
-    pReso_  = apvts_.getRawParameterValue(solen::ParamID::fltReso);
-    pDrive_ = apvts_.getRawParameterValue(solen::ParamID::fltDrive);
-    refreshNow();
-    startTimerHz(20);
+    slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 15);
+    slider.setDoubleClickReturnValue(true, 0.0);
+    slider.setColour(juce::Slider::textBoxTextColourId, Palette::inkDark);
+    slider.setColour(juce::Slider::textBoxBackgroundColourId, Palette::bgCream);
+    addAndMakeVisible(slider);
+
+    label_.setText(label, juce::dontSendNotification);
+    label_.setJustificationType(juce::Justification::centred);
+    label_.setFont(juce::FontOptions(10.5f).withStyle("Bold"));
+    label_.setColour(juce::Label::textColourId, Palette::inkMuted);
+    addAndMakeVisible(label_);
+
+    attach_ = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc_.getAPVTS(), paramId, slider);
 }
 
-void FilterDisplayComponent::timerCallback()
+void XoxicoaSolenEditor::ModKnob::setModIndicator(float totalDepth) noexcept
 {
-    const int t = static_cast<int>(pType_->load());
-    const int s = static_cast<int>(pSplit_->load());
-    const float c = pCut_->load();
-    const float r = pReso_->load();
-    const float d = pDrive_->load();
-    if (t != type_ || s != split_ || std::abs(c - cutoff_) > 1.0f || std::abs(r - reso_) > 0.005f || std::abs(d - drive_) > 0.005f)
-        refreshNow();
+    if (std::abs(modDepth_ - totalDepth) > 0.001f) {
+        modDepth_ = totalDepth;
+        repaint();
+    }
 }
 
-void FilterDisplayComponent::refreshNow()
+void XoxicoaSolenEditor::ModKnob::setLabel(const juce::String& text)
 {
-    type_   = static_cast<int>(pType_->load());
-    split_  = static_cast<int>(pSplit_->load());
-    cutoff_ = pCut_->load();
-    reso_   = pReso_->load();
-    drive_  = pDrive_->load();
-    repaint();
+    label_.setText(text, juce::dontSendNotification);
 }
 
-void FilterDisplayComponent::paint(juce::Graphics& g)
+void XoxicoaSolenEditor::ModKnob::resized()
 {
-    const auto r = getLocalBounds().toFloat();
-    g.setColour(scopeBg);
-    g.fillRoundedRectangle(r, 7.0f);
-    g.setColour(panelBorder);
-    g.drawRoundedRectangle(r.reduced(0.5f), 7.0f, 1.1f);
+    auto r = getLocalBounds();
+    label_.setBounds(r.removeFromTop(14));
+    slider.setBounds(r);
+}
 
-    const auto inner = r.reduced(7.0f, 6.0f);
-    const float baseY = inner.getBottom() - 8.0f;
-    const float topY = inner.getY() + 14.0f;
-    const float spanY = std::max(10.0f, baseY - topY);
+void XoxicoaSolenEditor::ModKnob::paint(juce::Graphics& g)
+{
+    if (dragHover_) {
+        g.setColour(Palette::terracotta.withAlpha(0.22f));
+        g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 6.0f);
+        g.setColour(Palette::terracotta);
+        g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 6.0f, 1.5f);
+    }
+    if (std::abs(modDepth_) > 0.005f) {
+        // Visual modulation indicator dot & ring around knob
+        const auto sBounds = slider.getBounds().toFloat().reduced(6.0f);
+        const float r = std::min(sBounds.getWidth(), sBounds.getHeight() - 14.0f) * 0.5f;
+        const auto c = juce::Point<float>(sBounds.getCentreX(), sBounds.getY() + r + 2.0f);
+        g.setColour(Palette::terracotta.withAlpha(0.85f));
+        juce::Path p;
+        const float start = -2.35f;
+        const float sweep = std::clamp(modDepth_, -1.0f, 1.0f) * 2.35f;
+        p.addCentredArc(c.x, c.y, r + 2.0f, r + 2.0f, 0.0f, start, start + sweep, true);
+        g.strokePath(p, juce::PathStrokeType(2.0f));
+        g.fillEllipse(static_cast<float>(getWidth() - 9), 3.0f, 6.0f, 6.0f);
+    }
+}
 
-    g.setColour(scopeGrid);
-    g.drawHorizontalLine(static_cast<int>(topY + spanY * 0.45f), inner.getX(), inner.getRight());
+bool XoxicoaSolenEditor::ModKnob::isInterestedInDragSource(const SourceDetails& details)
+{
+    return modDest_ != ModDest::None && details.description.toString().startsWith("MODSRC:");
+}
 
-    juce::Path curve;
-    const int pts = 96;
-    const float fc = std::clamp(cutoff_, 20.0f, 20000.0f);
-    const float q = 0.707f + reso_ * 4.5f;
-
-    for (int i = 0; i < pts; ++i) {
-        const float u = static_cast<float>(i) / static_cast<float>(pts - 1);
-        const float f = 20.0f * std::pow(1000.0f, u);
-        const float ratio = f / fc;
-        float mag = 1.0f;
-
-        if (type_ == 0) {
-            const float r2 = ratio * ratio;
-            const float denom = std::sqrt(std::pow(1.0f - r2, 2.0f) + r2 / (q * q));
-            mag = 1.0f / std::max(0.15f, denom * (1.0f + 0.35f * r2));
-        } else if (type_ == 1) {
-            const float r2 = ratio * ratio;
-            mag = 1.0f / std::sqrt(std::pow(1.0f - r2, 2.0f) + r2 / (q * q));
-        } else if (type_ == 2) {
-            const float r2 = ratio * ratio;
-            mag = (ratio / q) / std::sqrt(std::pow(1.0f - r2, 2.0f) + r2 / (q * q));
-        } else if (type_ == 3) {
-            const float r2 = ratio * ratio;
-            mag = r2 / std::sqrt(std::pow(1.0f - r2, 2.0f) + r2 / (q * q));
-        } else {
-            const float r2 = ratio * ratio;
-            const float low = 1.0f / (1.0f + r2);
-            const float high = (r2 / (1.0f + r2)) * (1.0f + drive_ * 0.9f + reso_ * 0.5f);
-            mag = low + high;
+void XoxicoaSolenEditor::ModKnob::itemDropped(const SourceDetails& details)
+{
+    dragHover_ = false;
+    const auto str = details.description.toString();
+    if (modDest_ != ModDest::None && str.startsWith("MODSRC:")) {
+        const int srcIdx = str.fromFirstOccurrenceOf(":", false, false).getIntValue();
+        if (srcIdx >= 0 && srcIdx < kNumModSources) {
+            proc_.addOrUpdateModRoute(static_cast<ModSource>(srcIdx), modDest_, 0.35f);
         }
-
-        const float db = std::clamp(20.0f * std::log10(std::max(0.01f, mag)), -24.0f, 12.0f);
-        const float yNorm = (db + 24.0f) / 36.0f;
-        const float x = inner.getX() + u * inner.getWidth();
-        const float y = baseY - yNorm * spanY;
-        if (i == 0) curve.startNewSubPath(x, y);
-        else        curve.lineTo(x, y);
     }
-
-    g.setColour(terracottaHi.withAlpha(0.28f));
-    g.strokePath(curve, juce::PathStrokeType(3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour(terracottaHi);
-    g.strokePath(curve, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    const float cutU = std::clamp(std::log10(fc / 20.0f) / 3.0f, 0.0f, 1.0f);
-    const float cutX = inner.getX() + cutU * inner.getWidth();
-    g.setColour(bgCream.withAlpha(0.45f));
-    g.drawVerticalLine(static_cast<int>(cutX), topY, baseY);
-
-    static constexpr const char* kFltNames[5] = { "LADDER 24", "SVF LP", "SVF BP", "SVF HP", "SPLIT-FOLD" };
-    g.setColour(bgCream.withAlpha(0.65f));
-    g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    g.drawText(kFltNames[std::clamp(type_, 0, 4)], inner.toNearestInt().removeFromTop(12), juce::Justification::topLeft, false);
-    g.drawText(solen::formatHz(fc, 0), inner.toNearestInt().removeFromTop(12), juce::Justification::topRight, false);
+    repaint();
 }
 
 // ============================================================================
-// KnobCell / LocalKnobCell / ChoiceCell / DragWavPill
+// ModSourceChip
 // ============================================================================
-KnobCell::KnobCell(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, const juce::String& title)
-{
-    title_.setText(title, juce::dontSendNotification);
-    title_.setJustificationType(juce::Justification::centred);
-    title_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    title_.setColour(juce::Label::textColourId, inkMuted);
-    addAndMakeVisible(title_);
-
-    slider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    slider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 62, 15);
-    slider_.setColour(juce::Slider::textBoxTextColourId, inkDark);
-    slider_.setPopupDisplayEnabled(false, false, this);
-    addAndMakeVisible(slider_);
-
-    attachment_ = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, paramId, slider_);
-}
-
-void KnobCell::setTitle(const juce::String& newTitle)
-{
-    title_.setText(newTitle.toUpperCase(), juce::dontSendNotification);
-}
-
-void KnobCell::resized()
-{
-    auto r = getLocalBounds();
-    title_.setBounds(r.removeFromTop(13));
-    slider_.setBounds(r);
-}
-
-LocalKnobCell::LocalKnobCell(const juce::String& title, float initialVal, std::function<void(float)> onChange)
-    : onChange_(std::move(onChange))
-{
-    title_.setText(title, juce::dontSendNotification);
-    title_.setJustificationType(juce::Justification::centred);
-    title_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    title_.setColour(juce::Label::textColourId, inkMuted);
-    addAndMakeVisible(title_);
-
-    slider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-    slider_.setRange(0.0, 1.0, 0.01);
-    slider_.setValue(initialVal, juce::dontSendNotification);
-    slider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 52, 14);
-    slider_.setColour(juce::Slider::textBoxTextColourId, inkDark);
-    slider_.textFromValueFunction = [](double v) { return juce::String(static_cast<int>(std::round(v * 100.0))) + "%"; };
-    slider_.onValueChange = [this]() {
-        if (onChange_) onChange_(static_cast<float>(slider_.getValue()));
-    };
-    addAndMakeVisible(slider_);
-}
-
-void LocalKnobCell::setValue(float v, juce::NotificationType n)
-{
-    slider_.setValue(std::clamp(v, 0.0f, 1.0f), n);
-}
-
-void LocalKnobCell::resized()
-{
-    auto r = getLocalBounds();
-    title_.setBounds(r.removeFromTop(13));
-    slider_.setBounds(r);
-}
-
-ChoiceCell::ChoiceCell(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, const juce::String& title)
-{
-    title_.setText(title, juce::dontSendNotification);
-    title_.setJustificationType(juce::Justification::centredLeft);
-    title_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    title_.setColour(juce::Label::textColourId, inkMuted);
-    addAndMakeVisible(title_);
-
-    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(apvts.getParameter(paramId))) {
-        int id = 1;
-        for (const auto& item : choice->choices)
-            box_.addItem(item, id++);
-    }
-    box_.setJustificationType(juce::Justification::centredLeft);
-    addAndMakeVisible(box_);
-
-    attachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, paramId, box_);
-}
-
-void ChoiceCell::resized()
-{
-    auto r = getLocalBounds();
-    if (title_.getText().isNotEmpty())
-        title_.setBounds(r.removeFromTop(13));
-    box_.setBounds(r.reduced(0, 1));
-}
-
-DragWavPill::DragWavPill(XoxicoaSolenProcessor& proc)
-    : processor_(proc)
+XoxicoaSolenEditor::ModSourceChip::ModSourceChip(ModSource src, const juce::String& label)
+    : src_(src), label_(label)
 {
     setMouseCursor(juce::MouseCursor::DraggingHandCursor);
 }
 
-void DragWavPill::paint(juce::Graphics& g)
+void XoxicoaSolenEditor::ModSourceChip::paint(juce::Graphics& g)
 {
-    const auto r = getLocalBounds().toFloat().reduced(0.5f);
-    g.setColour(dragging_ ? terracotta : (hovered_ ? knobBody.brighter(0.10f) : knobBody));
+    const auto r = getLocalBounds().toFloat().reduced(1.5f);
+    g.setColour(Palette::inkDark);
     g.fillRoundedRectangle(r, 5.0f);
-    g.setColour(terracottaHi.withAlpha(0.6f));
-    g.drawRoundedRectangle(r, 5.0f, 1.1f);
-    g.setColour(bgCream);
-    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
-    g.drawText(dragging_ ? "DROPPING..." : "DRAG WAV", getLocalBounds(), juce::Justification::centred, false);
+    g.setColour(Palette::terracotta);
+    g.drawRoundedRectangle(r, 5.0f, 1.2f);
+    g.setColour(Palette::bgCream);
+    g.setFont(juce::FontOptions(11.0f).withStyle("Bold"));
+    g.drawText(label_, getLocalBounds(), juce::Justification::centred);
 }
 
-void DragWavPill::mouseDown(const juce::MouseEvent&) { dragging_ = false; repaint(); }
-
-void DragWavPill::mouseDrag(const juce::MouseEvent& e)
+void XoxicoaSolenEditor::ModSourceChip::mouseDrag(const juce::MouseEvent& e)
 {
-    if (!dragging_ && e.getDistanceFromDragStart() > 4) {
-        dragging_ = true;
-        repaint();
-        const auto wavFile = processor_.exportCurrentSoundToTempWav();
-        if (wavFile.existsAsFile()) {
-            juce::DragAndDropContainer::performExternalDragDropOfFiles(
-                juce::StringArray{ wavFile.getFullPathName() }, false, this);
+    if (e.getDistanceFromDragStart() > 4) {
+        if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor(this)) {
+            container->startDragging("MODSRC:" + juce::String(static_cast<int>(src_)), this);
         }
-        dragging_ = false;
-        repaint();
     }
 }
 
-void DragWavPill::mouseUp(const juce::MouseEvent&) { dragging_ = false; repaint(); }
+// ============================================================================
+// LiveScope
+// ============================================================================
+void XoxicoaSolenEditor::LiveScope::paint(juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat();
+    g.setColour(Palette::scopeBg);
+    g.fillRoundedRectangle(r, 6.0f);
+    g.setColour(Palette::panelBorder);
+    g.drawRoundedRectangle(r, 6.0f, 1.0f);
+
+    float samples[128]{};
+    scope_.copyLatest(samples, 128);
+    const auto inner = r.reduced(4.0f);
+    const float midY = inner.getCentreY();
+    g.setColour(Palette::scopeGrid);
+    g.drawHorizontalLine(static_cast<int>(midY), inner.getX(), inner.getRight());
+
+    juce::Path path;
+    for (int i = 0; i < 128; ++i) {
+        const float x = inner.getX() + (static_cast<float>(i) / 127.0f) * inner.getWidth();
+        const float y = midY - std::clamp(samples[i], -1.0f, 1.0f) * (inner.getHeight() * 0.45f);
+        if (i == 0) path.startNewSubPath(x, y);
+        else path.lineTo(x, y);
+    }
+    g.setColour(Palette::terracotta);
+    g.strokePath(path, juce::PathStrokeType(1.6f));
+}
+
+// ============================================================================
+// DragWavButton
+// ============================================================================
+void XoxicoaSolenEditor::DragWavButton::paint(juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(Palette::bgCream);
+    g.fillRoundedRectangle(r, 5.0f);
+    g.setColour(Palette::terracotta);
+    g.drawRoundedRectangle(r, 5.0f, 1.2f);
+    g.setColour(Palette::inkDark);
+    g.setFont(juce::FontOptions(11.0f).withStyle("Bold"));
+    g.drawText("Drag WAV", getLocalBounds(), juce::Justification::centred);
+}
+
+void XoxicoaSolenEditor::DragWavButton::mouseDown(const juce::MouseEvent&) { dragging_ = false; }
+
+void XoxicoaSolenEditor::DragWavButton::mouseDrag(const juce::MouseEvent& e)
+{
+    if (!dragging_ && e.getDistanceFromDragStart() > 5) {
+        dragging_ = true;
+        auto f = proc_.exportCurrentSoundToTempWav();
+        if (f.existsAsFile()) {
+            juce::StringArray files;
+            files.add(f.getFullPathName());
+            juce::DragAndDropContainer::performExternalDragDropOfFiles(files, false, this);
+        }
+    }
+}
+
+// ============================================================================
+// ModMatrixPanel
+// ============================================================================
+XoxicoaSolenEditor::ModMatrixPanel::RowComp::RowComp(XoxicoaSolenProcessor& proc, int idx,
+                                                     const ModRoute& rt, std::function<void()> onChange)
+{
+    enBtn.setToggleState(rt.enabled, juce::dontSendNotification);
+    enBtn.onClick = [&proc, idx, this, onChange]() {
+        proc.setModRouteEnabled(idx, enBtn.getToggleState());
+        if (onChange) onChange();
+    };
+    addAndMakeVisible(enBtn);
+
+    routeLbl.setText(juce::String(modSourceName(rt.source)) + "  ->  " + modDestName(rt.dest),
+                     juce::dontSendNotification);
+    routeLbl.setFont(juce::FontOptions(12.0f).withStyle("Bold"));
+    routeLbl.setColour(juce::Label::textColourId, Palette::inkDark);
+    addAndMakeVisible(routeLbl);
+
+    depthSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    depthSlider.setRange(-1.0, 1.0, 0.01);
+    depthSlider.setValue(rt.depth, juce::dontSendNotification);
+    depthSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 20);
+    depthSlider.setColour(juce::Slider::textBoxTextColourId, Palette::inkDark);
+    depthSlider.setColour(juce::Slider::textBoxBackgroundColourId, Palette::bgCream);
+    depthSlider.onValueChange = [&proc, idx, this]() {
+        proc.setModRouteDepth(idx, static_cast<float>(depthSlider.getValue()));
+    };
+    addAndMakeVisible(depthSlider);
+
+    delBtn.onClick = [&proc, idx, onChange]() {
+        proc.removeModRoute(idx);
+        if (onChange) onChange();
+    };
+    addAndMakeVisible(delBtn);
+}
+
+void XoxicoaSolenEditor::ModMatrixPanel::RowComp::resized()
+{
+    auto r = getLocalBounds().reduced(4, 2);
+    enBtn.setBounds(r.removeFromLeft(28));
+    delBtn.setBounds(r.removeFromRight(30));
+    r.removeFromRight(6);
+    routeLbl.setBounds(r.removeFromLeft(185));
+    depthSlider.setBounds(r);
+}
+
+void XoxicoaSolenEditor::ModMatrixPanel::RowComp::paint(juce::Graphics& g)
+{
+    g.setColour(Palette::bgCream);
+    g.fillRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 5.0f);
+    g.setColour(Palette::panelBorder.withAlpha(0.7f));
+    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 5.0f, 1.0f);
+}
+
+XoxicoaSolenEditor::ModMatrixPanel::ModMatrixPanel(XoxicoaSolenProcessor& proc) : proc_(proc)
+{
+    for (int s = 0; s < kNumModSources; ++s)
+        addSrcBox_.addItem(modSourceName(static_cast<ModSource>(s)), s + 1);
+    addSrcBox_.setSelectedId(4, juce::dontSendNotification); // LFO 1
+    addAndMakeVisible(addSrcBox_);
+
+    for (int d = 1; d < kNumModDests; ++d)
+        addDstBox_.addItem(modDestName(static_cast<ModDest>(d)), d);
+    addDstBox_.setSelectedId(static_cast<int>(ModDest::FilterCutoff), juce::dontSendNotification);
+    addAndMakeVisible(addDstBox_);
+
+    addBtn_.onClick = [this]() {
+        const auto s = static_cast<ModSource>(std::max(0, addSrcBox_.getSelectedId() - 1));
+        const auto d = static_cast<ModDest>(std::max(1, addDstBox_.getSelectedId()));
+        proc_.addOrUpdateModRoute(s, d, 0.35f);
+        rebuildRows();
+    };
+    addAndMakeVisible(addBtn_);
+
+    clearBtn_.onClick = [this]() {
+        proc_.clearModRoutes();
+        rebuildRows();
+    };
+    addAndMakeVisible(clearBtn_);
+
+    viewport_.setViewedComponent(&listContainer_, false);
+    viewport_.setScrollBarsShown(true, false);
+    addAndMakeVisible(viewport_);
+
+    rebuildRows();
+}
+
+void XoxicoaSolenEditor::ModMatrixPanel::rebuildRows()
+{
+    rows_.clear();
+    const auto routes = proc_.getModRoutes();
+    const int rowH = 30;
+    const int w = std::max(300, viewport_.getWidth() - 14);
+    for (int i = 0; i < static_cast<int>(routes.size()); ++i) {
+        auto row = std::make_unique<RowComp>(proc_, i, routes[static_cast<size_t>(i)], [this]() {
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ModMatrixPanel>(this)]() {
+                if (safe) safe->rebuildRows();
+            });
+        });
+        row->setBounds(0, i * (rowH + 3), w, rowH);
+        listContainer_.addAndMakeVisible(*row);
+        rows_.push_back(std::move(row));
+    }
+    listContainer_.setSize(w, std::max(rowH, static_cast<int>(routes.size()) * (rowH + 3)));
+    repaint();
+}
+
+void XoxicoaSolenEditor::ModMatrixPanel::resized()
+{
+    auto r = getLocalBounds().reduced(8);
+    r.removeFromTop(20); // header
+    auto bar = r.removeFromTop(26);
+    addSrcBox_.setBounds(bar.removeFromLeft(110).reduced(1));
+    bar.removeFromLeft(6);
+    addDstBox_.setBounds(bar.removeFromLeft(155).reduced(1));
+    bar.removeFromLeft(6);
+    addBtn_.setBounds(bar.removeFromLeft(96).reduced(1));
+    clearBtn_.setBounds(bar.removeFromRight(80).reduced(1));
+    r.removeFromTop(6);
+    viewport_.setBounds(r);
+    rebuildRows();
+}
+
+void XoxicoaSolenEditor::ModMatrixPanel::paint(juce::Graphics& g)
+{
+    drawCard(g, getLocalBounds(), "MODULATION MATRIX (drag source chips onto SYNTH knobs or add routes below)");
+    if (rows_.empty()) {
+        g.setColour(Palette::inkMuted);
+        g.setFont(juce::FontOptions(12.0f));
+        g.drawText("No modulation routes yet — drag a source chip above onto a knob or click + Add Route.",
+                   viewport_.getBounds(), juce::Justification::centred);
+    }
+}
 
 // ============================================================================
 // XoxicoaSolenEditor
 // ============================================================================
 XoxicoaSolenEditor::XoxicoaSolenEditor(XoxicoaSolenProcessor& p)
-    : AudioProcessorEditor(&p),
-      processor_(p),
-      dragWavPill_(p),
-      qualityMode_(p.getAPVTS(), solen::ParamID::qualityMode, ""),
-      genBright_("BRIGHT", 0.55f, [this](float) { pushGenControlsToProcessor(); }),
-      genMove_("MOVE", 0.45f, [this](float) { pushGenControlsToProcessor(); }),
-      genComplex_("COMPLEX", 0.50f, [this](float) { pushGenControlsToProcessor(); }),
-      genWeird_("WEIRD", 0.25f, [this](float) { pushGenControlsToProcessor(); }),
-      macro1_(p.getAPVTS(), solen::ParamID::macro1, "MACRO 1"),
-      macro2_(p.getAPVTS(), solen::ParamID::macro2, "MACRO 2"),
-      macro3_(p.getAPVTS(), solen::ParamID::macro3, "MACRO 3"),
-      macro4_(p.getAPVTS(), solen::ParamID::macro4, "MACRO 4"),
-      wtDisplay_(p),
-      fltDisplay_(p.getAPVTS()),
-      scope_(p.getScopeBuffer()),
-      oscWtSource_(p.getAPVTS(), solen::ParamID::osc1WtSource, "SOURCE"),
-      oscTable_(p.getAPVTS(), solen::ParamID::osc1Table, "TABLE"),
-      oscWave_(p.getAPVTS(), solen::ParamID::osc1Wave, "CLASSIC"),
-      oscWtPos_(p.getAPVTS(), solen::ParamID::osc1WtPos, "WT POS"),
-      oscUnison_(p.getAPVTS(), solen::ParamID::osc1Unison, "UNISON"),
-      oscDetune_(p.getAPVTS(), solen::ParamID::osc1Detune, "DETUNE"),
-      oscWidth_(p.getAPVTS(), solen::ParamID::osc1Width, "WIDTH"),
-      oscLevel_(p.getAPVTS(), solen::ParamID::osc1Level, "OSC LVL"),
-      subLevel_(p.getAPVTS(), solen::ParamID::subLevel, "SUB LVL"),
-      fltType_(p.getAPVTS(), solen::ParamID::fltType, "FILTER TYPE"),
-      fltSplitMode_(p.getAPVTS(), solen::ParamID::fltSplitMode, "CHARACTER"),
-      fltCutoff_(p.getAPVTS(), solen::ParamID::fltCutoff, "CUTOFF"),
-      fltReso_(p.getAPVTS(), solen::ParamID::fltReso, "RESO"),
-      fltDrive_(p.getAPVTS(), solen::ParamID::fltDrive, "DRIVE"),
-      fltEnvAmt_(p.getAPVTS(), solen::ParamID::fltEnvAmt, "ENV AMT"),
-      env1Attack_(p.getAPVTS(), solen::ParamID::env1Attack, "ATK"),
-      env1Decay_(p.getAPVTS(), solen::ParamID::env1Decay, "DEC"),
-      env1Sustain_(p.getAPVTS(), solen::ParamID::env1Sustain, "SUS"),
-      env1Release_(p.getAPVTS(), solen::ParamID::env1Release, "REL"),
-      env2Attack_(p.getAPVTS(), solen::ParamID::env2Attack, "ATK"),
-      env2Decay_(p.getAPVTS(), solen::ParamID::env2Decay, "DEC"),
-      env2Sustain_(p.getAPVTS(), solen::ParamID::env2Sustain, "SUS"),
-      env2Release_(p.getAPVTS(), solen::ParamID::env2Release, "REL"),
-      lfoShape_(p.getAPVTS(), solen::ParamID::lfo1Shape, "LFO SHAPE"),
-      lfoRate_(p.getAPVTS(), solen::ParamID::lfo1Rate, "RATE"),
-      lfoToWt_(p.getAPVTS(), solen::ParamID::lfo1ToWt, "LFO>WT"),
-      lfoToCut_(p.getAPVTS(), solen::ParamID::lfo1ToCut, "LFO>CUT"),
-      env2ToWt_(p.getAPVTS(), solen::ParamID::env2ToWt, "ENV>WT"),
-      punchAmt_(p.getAPVTS(), solen::ParamID::punchAmt, "PUNCH"),
-      punchDecay_(p.getAPVTS(), solen::ParamID::punchDecay, "DECAY"),
-      voiceMode_(p.getAPVTS(), solen::ParamID::voiceMode, "MODE"),
-      glideMs_(p.getAPVTS(), solen::ParamID::glideMs, "GLIDE"),
-      bendRange_(p.getAPVTS(), solen::ParamID::pitchBendRange, "BEND"),
-      velSens_(p.getAPVTS(), solen::ParamID::velSens, "VEL"),
-      masterGain_(p.getAPVTS(), solen::ParamID::masterGain, "GAIN")
+    : AudioProcessorEditor(&p), processor_(p), scope_(p.getScopeBuffer()),
+      dragWavBtn_(p), waveEditor_(p)
 {
     setLookAndFeel(&lnf_);
+    auto& apvts = processor_.getAPVTS();
 
-    // Header buttons
-    undoBtn_.onClick = [this]() { processor_.undo(); syncFromProcessorState(); };
-    redoBtn_.onClick = [this]() { processor_.redo(); syncFromProcessorState(); };
-    favBtn_.setClickingTogglesState(true);
-    favBtn_.onClick = [this]() { processor_.toggleFavoriteCurrent(); syncFromProcessorState(); };
-    saveWavBtn_.onClick = [this]() {
-        saveChooser_ = std::make_unique<juce::FileChooser>("Save Solen WAV (48 kHz / 24-bit)",
-            juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile("Solen_Sound.wav"), "*.wav");
-        saveChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc) {
-                const auto f = fc.getResult();
-                if (f != juce::File{})
-                    processor_.exportCurrentSoundToFile(f.withFileExtension(".wav"), 48000.0);
-            });
+    auto makeKnob = [&](const juce::String& lbl, const char* id, ModDest md = ModDest::None) {
+        auto k = std::make_unique<ModKnob>(processor_, lbl, id, md);
+        allModKnobs_.push_back(k.get());
+        return k;
     };
 
-    // Hero GENERATE button
-    generateBtn_.setColour(juce::TextButton::buttonColourId, terracotta);
-    generateBtn_.setColour(juce::TextButton::textColourOffId, bgCream);
-    generateBtn_.onClick = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::Generate); };
+    // --- Top Bar ---
+    static constexpr const char* kTabNames[4] = { "SYNTH", "WAVE EDIT", "MOD", "FX" };
+    for (int i = 0; i < 4; ++i) {
+        tabBtns_[static_cast<size_t>(i)].setButtonText(kTabNames[i]);
+        tabBtns_[static_cast<size_t>(i)].onClick = [this, i]() { setActiveTab(i); };
+        addAndMakeVisible(tabBtns_[static_cast<size_t>(i)]);
+    }
 
-    mutateBtn_.onClick   = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::Mutate); };
-    breedBtn_.onClick    = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::Breed); };
-    setBBtn_.onClick     = [this]() { processor_.setBreedSlotBFromCurrent(); syncFromProcessorState(); };
-    moreLikeBtn_.onClick = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::MoreLikeThis); };
+    fillComboFromParam(apvts, ParamID::qualityMode, qualityBox_);
+    qualityAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::qualityMode, qualityBox_);
+    addAndMakeVisible(qualityBox_);
 
-    // Type & Mood selectors
-    typeLabel_.setText("TYPE", juce::dontSendNotification);
-    typeLabel_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    typeLabel_.setColour(juce::Label::textColourId, inkMuted);
-    for (int i = 0; i < solen::kNumSoundTypes; ++i)
-        typeBox_.addItem(solen::soundTypeName(static_cast<solen::SoundType>(i)), i + 1);
-    typeBox_.onChange = [this]() { pushGenControlsToProcessor(); };
+    fillComboFromParam(apvts, ParamID::tuningMode, tuningBox_);
+    tuningAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::tuningMode, tuningBox_);
+    addAndMakeVisible(tuningBox_);
 
-    moodLabel_.setText("MOOD", juce::dontSendNotification);
-    moodLabel_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    moodLabel_.setColour(juce::Label::textColourId, inkMuted);
-    for (int i = 0; i < solen::kNumSoundMoods; ++i)
-        moodBox_.addItem(solen::soundMoodName(static_cast<solen::SoundMood>(i)), i + 1);
-    moodBox_.onChange = [this]() { pushGenControlsToProcessor(); };
-
-    historyLabel_.setText("HISTORY / FAVS", juce::dontSendNotification);
-    historyLabel_.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
-    historyLabel_.setColour(juce::Label::textColourId, inkMuted);
-    historyBox_.setTextWhenNothingSelected("Recent & Favorites");
-    historyBox_.onChange = [this]() {
-        const int sel = historyBox_.getSelectedId() - 1;
-        if (sel >= 0 && sel < static_cast<int>(historyEntries_.size())) {
-            const auto& e = historyEntries_[static_cast<size_t>(sel)];
-            if (e.isFavorite) processor_.recallFavoriteIndex(e.index);
-            else              processor_.recallHistoryIndex(e.index);
-            syncFromProcessorState();
-        }
+    loadSclBtn_.onClick = [this]() {
+        fileChooser_ = std::make_unique<juce::FileChooser>("Load Scala Microtuning (.scl)", juce::File{}, "*.scl");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile()) processor_.loadScalaFile(f);
+                                  });
     };
+    addAndMakeVisible(loadSclBtn_);
 
-    for (auto* b : { &lockOscBtn_, &lockFltBtn_, &lockEnvBtn_, &lockModBtn_, &lockPlayBtn_ }) {
-        b->setClickingTogglesState(true);
-        b->setColour(juce::TextButton::buttonOnColourId, sageActive);
-        b->setColour(juce::TextButton::textColourOnId, bgCream);
-        b->onClick = [this]() { pushLocksToProcessor(); };
+    masterKnob_ = makeKnob("Master", ParamID::masterGain, ModDest::MasterGain);
+    addAndMakeVisible(*masterKnob_);
+    addAndMakeVisible(scope_);
+
+    // --- Persistent Generate & Macro Strip ---
+    genBtn_.setColour(juce::TextButton::buttonColourId, Palette::terracotta);
+    genBtn_.setColour(juce::TextButton::textColourOffId, Palette::bgCream);
+    genBtn_.onClick = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::Generate); };
+    addAndMakeVisible(genBtn_);
+
+    for (int i = 0; i < kNumSoundTypes; ++i) typeBox_.addItem(soundTypeName(static_cast<SoundType>(i)), i + 1);
+    for (int i = 0; i < kNumSoundMoods; ++i) moodBox_.addItem(soundMoodName(static_cast<SoundMood>(i)), i + 1);
+    auto pushGenCtrl = [this]() {
+        GeneratorControls c;
+        c.type = std::max(0, typeBox_.getSelectedId() - 1);
+        c.mood = std::max(0, moodBox_.getSelectedId() - 1);
+        c.brightness = static_cast<float>(brightSlider_.getValue());
+        c.movement   = static_cast<float>(moveSlider_.getValue());
+        c.complexity = static_cast<float>(compSlider_.getValue());
+        c.weirdness  = static_cast<float>(weirdSlider_.getValue());
+        processor_.setGeneratorControls(c);
+    };
+    typeBox_.onChange = pushGenCtrl;
+    moodBox_.onChange = pushGenCtrl;
+    addAndMakeVisible(typeBox_);
+    addAndMakeVisible(moodBox_);
+
+    mutateBtn_.onClick = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::Mutate); };
+    breedBtn_.onClick  = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::Breed); };
+    setBBtn_.onClick   = [this]() { processor_.setBreedSlotBFromCurrent(); };
+    moreBtn_.onClick   = [this]() { processor_.requestAsyncAction(XoxicoaSolenProcessor::GenAction::MoreLikeThis); };
+    undoBtn_.onClick   = [this]() { processor_.undo(); };
+    redoBtn_.onClick   = [this]() { processor_.redo(); };
+    favBtn_.onClick    = [this]() { processor_.toggleFavoriteCurrent(); syncFromProcessor(); };
+    for (auto* b : { &mutateBtn_, &breedBtn_, &setBBtn_, &moreBtn_, &undoBtn_, &redoBtn_, &favBtn_ })
+        addAndMakeVisible(*b);
+    addAndMakeVisible(dragWavBtn_);
+
+    auto setupGenSlider = [&](juce::Slider& s, juce::Label& l, const char* name) {
+        s.setSliderStyle(juce::Slider::LinearHorizontal);
+        s.setRange(0.0, 1.0, 0.01);
+        s.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+        s.onValueChange = pushGenCtrl;
+        addAndMakeVisible(s);
+        l.setText(name, juce::dontSendNotification);
+        l.setFont(juce::FontOptions(10.0f).withStyle("Bold"));
+        l.setColour(juce::Label::textColourId, Palette::inkMuted);
+        addAndMakeVisible(l);
+    };
+    setupGenSlider(brightSlider_, brightLbl_, "Bright");
+    setupGenSlider(moveSlider_,   moveLbl_,   "Move");
+    setupGenSlider(compSlider_,   compLbl_,   "Cmplx");
+    setupGenSlider(weirdSlider_,  weirdLbl_,  "Weird");
+
+    static constexpr const char* kMacroIds[4] = { ParamID::macro1, ParamID::macro2, ParamID::macro3, ParamID::macro4 };
+    for (int m = 0; m < 4; ++m) {
+        macroKnobs_[static_cast<size_t>(m)] = makeKnob("M" + juce::String(m + 1), kMacroIds[m]);
+        addAndMakeVisible(*macroKnobs_[static_cast<size_t>(m)]);
     }
 
-    for (juce::Component* c : std::initializer_list<juce::Component*>{
-             &undoBtn_, &redoBtn_, &favBtn_, &dragWavPill_, &saveWavBtn_, &qualityMode_,
-             &generateBtn_, &mutateBtn_, &breedBtn_, &setBBtn_, &moreLikeBtn_,
-             &typeLabel_, &typeBox_, &moodLabel_, &moodBox_,
-             &genBright_, &genMove_, &genComplex_, &genWeird_,
-             &historyLabel_, &historyBox_,
-             &lockOscBtn_, &lockFltBtn_, &lockEnvBtn_, &lockModBtn_, &lockPlayBtn_,
-             &macro1_, &macro2_, &macro3_, &macro4_,
-             &wtDisplay_, &fltDisplay_, &scope_,
-             &oscWtSource_, &oscTable_, &oscWave_, &oscWtPos_, &oscUnison_, &oscDetune_, &oscWidth_, &oscLevel_, &subLevel_,
-             &fltType_, &fltSplitMode_, &fltCutoff_, &fltReso_, &fltDrive_, &fltEnvAmt_,
-             &env1Attack_, &env1Decay_, &env1Sustain_, &env1Release_,
-             &env2Attack_, &env2Decay_, &env2Sustain_, &env2Release_,
-             &lfoShape_, &lfoRate_, &lfoToWt_, &lfoToCut_, &env2ToWt_,
-             &punchAmt_, &punchDecay_,
-             &voiceMode_, &glideMs_, &bendRange_, &velSens_, &masterGain_ }) {
-        addAndMakeVisible(c);
+    statusLbl_.setFont(juce::FontOptions(11.0f));
+    statusLbl_.setColour(juce::Label::textColourId, Palette::inkMuted);
+    statusLbl_.setJustificationType(juce::Justification::centredLeft);
+    addAndMakeVisible(statusLbl_);
+
+    // --- Tab 0: SYNTH Page ---
+    addAndMakeVisible(synthPage_);
+
+    fillComboFromParam(apvts, ParamID::osc1Mode, osc1ModeBox_);
+    osc1ModeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::osc1Mode, osc1ModeBox_);
+    fillComboFromParam(apvts, ParamID::osc1Table, osc1TableBox_);
+    osc1TableAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::osc1Table, osc1TableBox_);
+    fillComboFromParam(apvts, ParamID::osc1WtSource, osc1SrcBox_);
+    osc1SrcAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::osc1WtSource, osc1SrcBox_);
+    for (auto* c : { &osc1ModeBox_, &osc1TableBox_, &osc1SrcBox_ }) synthPage_.addAndMakeVisible(*c);
+
+    osc1LevelK_ = makeKnob("Level",  ParamID::osc1Level,  ModDest::Osc1Level);
+    osc1SemiK_  = makeKnob("Semi",   ParamID::osc1Semi,   ModDest::Osc1Pitch);
+    osc1PosK_   = makeKnob("Pos/FM", ParamID::osc1WtPos,  ModDest::Osc1WtPos);
+    osc1DetK_   = makeKnob("Detune", ParamID::osc1Detune, ModDest::Osc1Detune);
+    osc1UniK_   = makeKnob("Unison", ParamID::osc1Unison);
+    osc1WidthK_ = makeKnob("Width",  ParamID::osc1Width);
+    for (auto* k : { osc1LevelK_.get(), osc1SemiK_.get(), osc1PosK_.get(), osc1DetK_.get(), osc1UniK_.get(), osc1WidthK_.get() })
+        synthPage_.addAndMakeVisible(*k);
+
+    fillComboFromParam(apvts, ParamID::osc2Mode, osc2ModeBox_);
+    osc2ModeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::osc2Mode, osc2ModeBox_);
+    fillComboFromParam(apvts, ParamID::osc2Table, osc2TableBox_);
+    osc2TableAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::osc2Table, osc2TableBox_);
+    synthPage_.addAndMakeVisible(osc2ModeBox_);
+    synthPage_.addAndMakeVisible(osc2TableBox_);
+    loadWavBtn_.onClick = [this]() {
+        fileChooser_ = std::make_unique<juce::FileChooser>("Load Custom WAV Sample", juce::File{}, "*.wav;*.aif;*.aiff");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile()) processor_.loadCustomSampleFile(f);
+                                  });
+    };
+    synthPage_.addAndMakeVisible(loadWavBtn_);
+
+    osc2LevelK_ = makeKnob("Level",  ParamID::osc2Level,  ModDest::Osc2Level);
+    osc2SemiK_  = makeKnob("Semi",   ParamID::osc2Semi,   ModDest::Osc2Pitch);
+    osc2PosK_   = makeKnob("Pos/FM", ParamID::osc2WtPos,  ModDest::Osc2WtPos);
+    osc2DetK_   = makeKnob("Detune", ParamID::osc2Detune);
+    osc2UniK_   = makeKnob("Unison", ParamID::osc2Unison);
+    osc2WidthK_ = makeKnob("Width",  ParamID::osc2Width);
+    for (auto* k : { osc2LevelK_.get(), osc2SemiK_.get(), osc2PosK_.get(), osc2DetK_.get(), osc2UniK_.get(), osc2WidthK_.get() })
+        synthPage_.addAndMakeVisible(*k);
+
+    fillComboFromParam(apvts, ParamID::osc3Mode, osc3ModeBox_);
+    osc3ModeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::osc3Mode, osc3ModeBox_);
+    fillComboFromParam(apvts, ParamID::osc3Table, osc3TableBox_);
+    osc3TableAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::osc3Table, osc3TableBox_);
+    synthPage_.addAndMakeVisible(osc3ModeBox_);
+    synthPage_.addAndMakeVisible(osc3TableBox_);
+
+    osc3LevelK_ = makeKnob("Level",  ParamID::osc3Level,  ModDest::Osc3Level);
+    osc3SemiK_  = makeKnob("Semi",   ParamID::osc3Semi,   ModDest::Osc3Pitch);
+    osc3PosK_   = makeKnob("Pos/FM", ParamID::osc3WtPos,  ModDest::Osc3WtPos);
+    osc3DetK_   = makeKnob("Detune", ParamID::osc3Detune);
+    osc3UniK_   = makeKnob("Unison", ParamID::osc3Unison);
+    osc3WidthK_ = makeKnob("Width",  ParamID::osc3Width);
+    for (auto* k : { osc3LevelK_.get(), osc3SemiK_.get(), osc3PosK_.get(), osc3DetK_.get(), osc3UniK_.get(), osc3WidthK_.get() })
+        synthPage_.addAndMakeVisible(*k);
+
+    // Sub & Noise
+    fillComboFromParam(apvts, ParamID::noiseType, noiseTypeBox_);
+    noiseTypeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::noiseType, noiseTypeBox_);
+    synthPage_.addAndMakeVisible(noiseTypeBox_);
+    subLevelK_   = makeKnob("Sub",    ParamID::subLevel,   ModDest::SubLevel);
+    punchAmtK_   = makeKnob("Punch",  ParamID::punchAmt);
+    punchDecK_   = makeKnob("P.Dec",  ParamID::punchDecay);
+    noiseLevelK_ = makeKnob("Noise",  ParamID::noiseLevel, ModDest::NoiseLevel);
+    noiseToneK_  = makeKnob("Tone",   ParamID::noiseTone);
+    for (auto* k : { subLevelK_.get(), punchAmtK_.get(), punchDecK_.get(), noiseLevelK_.get(), noiseToneK_.get() })
+        synthPage_.addAndMakeVisible(*k);
+
+    // Filter
+    fillComboFromParam(apvts, ParamID::fltType, fltTypeBox_);
+    fltTypeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::fltType, fltTypeBox_);
+    fillComboFromParam(apvts, ParamID::fltSplitMode, fltSplitBox_);
+    fltSplitAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::fltSplitMode, fltSplitBox_);
+    synthPage_.addAndMakeVisible(fltTypeBox_);
+    synthPage_.addAndMakeVisible(fltSplitBox_);
+    fltCutK_   = makeKnob("Cutoff",  ParamID::fltCutoff, ModDest::FilterCutoff);
+    fltResoK_  = makeKnob("Reso",    ParamID::fltReso,   ModDest::FilterReso);
+    fltEnvK_   = makeKnob("Env Amt", ParamID::fltEnvAmt);
+    fltDriveK_ = makeKnob("Drive",   ParamID::fltDrive,  ModDest::FilterDrive);
+    for (auto* k : { fltCutK_.get(), fltResoK_.get(), fltEnvK_.get(), fltDriveK_.get() })
+        synthPage_.addAndMakeVisible(*k);
+
+    // Envelopes (ENV1 / ENV2 / ENV3)
+    static constexpr const char* kEnvNames[3] = { "ENV 1 Amp", "ENV 2 Flt", "ENV 3 Mod" };
+    for (int e = 0; e < 3; ++e) {
+        envTabBtns_[static_cast<size_t>(e)].setButtonText(kEnvNames[e]);
+        envTabBtns_[static_cast<size_t>(e)].onClick = [this, e]() {
+            activeEnvTab_ = e;
+            updateTabVisibility();
+        };
+        synthPage_.addAndMakeVisible(envTabBtns_[static_cast<size_t>(e)]);
+    }
+    env1Knobs_[0] = makeKnob("Atk", ParamID::env1Attack);  env1Knobs_[1] = makeKnob("Dec", ParamID::env1Decay);
+    env1Knobs_[2] = makeKnob("Sus", ParamID::env1Sustain); env1Knobs_[3] = makeKnob("Rel", ParamID::env1Release);
+    env2Knobs_[0] = makeKnob("Atk", ParamID::env2Attack);  env2Knobs_[1] = makeKnob("Dec", ParamID::env2Decay);
+    env2Knobs_[2] = makeKnob("Sus", ParamID::env2Sustain); env2Knobs_[3] = makeKnob("Rel", ParamID::env2Release);
+    env3Knobs_[0] = makeKnob("Atk", ParamID::env3Attack);  env3Knobs_[1] = makeKnob("Dec", ParamID::env3Decay);
+    env3Knobs_[2] = makeKnob("Sus", ParamID::env3Sustain); env3Knobs_[3] = makeKnob("Rel", ParamID::env3Release);
+    for (int i = 0; i < 4; ++i) {
+        synthPage_.addAndMakeVisible(*env1Knobs_[static_cast<size_t>(i)]);
+        synthPage_.addAndMakeVisible(*env2Knobs_[static_cast<size_t>(i)]);
+        synthPage_.addAndMakeVisible(*env3Knobs_[static_cast<size_t>(i)]);
     }
 
+    // Voice
+    fillComboFromParam(apvts, ParamID::voiceMode, voiceModeBox_);
+    voiceModeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::voiceMode, voiceModeBox_);
+    synthPage_.addAndMakeVisible(voiceModeBox_);
+    glideK_   = makeKnob("Glide", ParamID::glideMs);
+    bendK_    = makeKnob("Bend",  ParamID::pitchBendRange);
+    velSensK_ = makeKnob("Vel",   ParamID::velSens);
+    for (auto* k : { glideK_.get(), bendK_.get(), velSensK_.get() })
+        synthPage_.addAndMakeVisible(*k);
+
+    // --- Tab 1: WAVE EDIT ---
+    addChildComponent(waveEditor_);
+
+    // --- Tab 2: MOD Page ---
+    addChildComponent(modPage_);
+    for (int s = 0; s < kNumModSources; ++s) {
+        modChips_[static_cast<size_t>(s)] = std::make_unique<ModSourceChip>(
+            static_cast<ModSource>(s), modSourceName(static_cast<ModSource>(s)));
+        modPage_.addAndMakeVisible(*modChips_[static_cast<size_t>(s)]);
+    }
+
+    fillComboFromParam(apvts, ParamID::lfo1Shape, lfo1ShapeBox_);
+    lfo1ShapeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::lfo1Shape, lfo1ShapeBox_);
+    fillComboFromParam(apvts, ParamID::lfo1Sync, lfo1SyncBox_);
+    lfo1SyncAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::lfo1Sync, lfo1SyncBox_);
+    fillComboFromParam(apvts, ParamID::lfo2Shape, lfo2ShapeBox_);
+    lfo2ShapeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::lfo2Shape, lfo2ShapeBox_);
+    fillComboFromParam(apvts, ParamID::lfo2Sync, lfo2SyncBox_);
+    lfo2SyncAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::lfo2Sync, lfo2SyncBox_);
+    for (auto* c : { &lfo1ShapeBox_, &lfo1SyncBox_, &lfo2ShapeBox_, &lfo2SyncBox_ })
+        modPage_.addAndMakeVisible(*c);
+
+    lfo1RateK_  = makeKnob("LFO1 Rate", ParamID::lfo1Rate, ModDest::Lfo1Rate);
+    lfo1ToWtK_  = makeKnob("->WT",      ParamID::lfo1ToWt);
+    lfo1ToCutK_ = makeKnob("->Cut",     ParamID::lfo1ToCut);
+    env2ToWtK_  = makeKnob("E2->WT",    ParamID::env2ToWt);
+    lfo2RateK_  = makeKnob("LFO2 Rate", ParamID::lfo2Rate, ModDest::Lfo2Rate);
+    for (auto* k : { lfo1RateK_.get(), lfo1ToWtK_.get(), lfo1ToCutK_.get(), env2ToWtK_.get(), lfo2RateK_.get() })
+        modPage_.addAndMakeVisible(*k);
+
+    randLockAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::randLock, randLockBtn_);
+    modPage_.addAndMakeVisible(randLockBtn_);
+    rerollSeedBtn_.onClick = [this]() { processor_.rerollRandomSeed(); };
+    modPage_.addAndMakeVisible(rerollSeedBtn_);
+
+    modMatrixPanel_ = std::make_unique<ModMatrixPanel>(processor_);
+    modPage_.addAndMakeVisible(*modMatrixPanel_);
+
+    // --- Tab 3: FX Page ---
+    addChildComponent(fxPage_);
+    for (int i = 0; i < kNumEffects; ++i) {
+        auto& lbl = fxOrderLabels_[static_cast<size_t>(i)];
+        lbl.setJustificationType(juce::Justification::centred);
+        lbl.setFont(juce::FontOptions(11.0f).withStyle("Bold"));
+        lbl.setColour(juce::Label::backgroundColourId, Palette::inkDark);
+        lbl.setColour(juce::Label::textColourId, Palette::bgCream);
+        fxPage_.addAndMakeVisible(lbl);
+
+        auto& lb = fxMoveLeftBtns_[static_cast<size_t>(i)];
+        lb.setButtonText("<");
+        lb.onClick = [this, i]() { if (i > 0) { processor_.moveFxSlot(i, i - 1); rebuildFxOrderBar(); } };
+        fxPage_.addAndMakeVisible(lb);
+
+        auto& rb = fxMoveRightBtns_[static_cast<size_t>(i)];
+        rb.setButtonText(">");
+        rb.onClick = [this, i]() { if (i < kNumEffects - 1) { processor_.moveFxSlot(i, i + 1); rebuildFxOrderBar(); } };
+        fxPage_.addAndMakeVisible(rb);
+    }
+
+    fxDistOnAtt_   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::fxDistOn, fxDistOnBtn_);
+    fxChorusOnAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::fxChorusOn, fxChorusOnBtn_);
+    fxPhaserOnAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::fxPhaserOn, fxPhaserOnBtn_);
+    fxDelayOnAtt_  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::fxDelayOn, fxDelayOnBtn_);
+    fxReverbOnAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::fxReverbOn, fxReverbOnBtn_);
+    fxEqOnAtt_     = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::fxEqOn, fxEqOnBtn_);
+    fxCompOnAtt_   = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, ParamID::fxCompOn, fxCompOnBtn_);
+    for (auto* t : { &fxDistOnBtn_, &fxChorusOnBtn_, &fxPhaserOnBtn_, &fxDelayOnBtn_, &fxReverbOnBtn_, &fxEqOnBtn_, &fxCompOnBtn_ })
+        fxPage_.addAndMakeVisible(*t);
+
+    fillComboFromParam(apvts, ParamID::fxDistType, fxDistTypeBox_);
+    fxDistTypeAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::fxDistType, fxDistTypeBox_);
+    fillComboFromParam(apvts, ParamID::fxDelaySync, fxDelaySyncBox_);
+    fxDelaySyncAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::fxDelaySync, fxDelaySyncBox_);
+    fxPage_.addAndMakeVisible(fxDistTypeBox_);
+    fxPage_.addAndMakeVisible(fxDelaySyncBox_);
+
+    fxDistDriveK_   = makeKnob("Drive", ParamID::fxDistDrive, ModDest::FxDistDrive);
+    fxDistToneK_    = makeKnob("Tone",  ParamID::fxDistTone);
+    fxDistMixK_     = makeKnob("Mix",   ParamID::fxDistMix);
+    fxChorusRateK_  = makeKnob("Rate",  ParamID::fxChorusRate);
+    fxChorusDepthK_ = makeKnob("Depth", ParamID::fxChorusDepth);
+    fxChorusMixK_   = makeKnob("Mix",   ParamID::fxChorusMix, ModDest::FxChorusMix);
+    fxPhaserRateK_  = makeKnob("Rate",  ParamID::fxPhaserRate);
+    fxPhaserDepthK_ = makeKnob("Depth", ParamID::fxPhaserDepth);
+    fxPhaserFbK_    = makeKnob("Fdbk",  ParamID::fxPhaserFb);
+    fxPhaserMixK_   = makeKnob("Mix",   ParamID::fxPhaserMix);
+    fxDelayTimeK_   = makeKnob("Time",  ParamID::fxDelayTime);
+    fxDelayFbK_     = makeKnob("Fdbk",  ParamID::fxDelayFb);
+    fxDelayToneK_   = makeKnob("Tone",  ParamID::fxDelayTone);
+    fxDelayMixK_    = makeKnob("Mix",   ParamID::fxDelayMix, ModDest::FxDelayMix);
+    fxReverbSizeK_  = makeKnob("Size",  ParamID::fxReverbSize);
+    fxReverbDampK_  = makeKnob("Damp",  ParamID::fxReverbDamp);
+    fxReverbMixK_   = makeKnob("Mix",   ParamID::fxReverbMix, ModDest::FxReverbMix);
+    fxEqLowK_       = makeKnob("Low",   ParamID::fxEqLow);
+    fxEqMidK_       = makeKnob("Mid",   ParamID::fxEqMid);
+    fxEqHighK_      = makeKnob("High",  ParamID::fxEqHigh);
+    fxCompThreshK_  = makeKnob("Thresh", ParamID::fxCompThresh);
+    fxCompRatioK_   = makeKnob("Ratio",  ParamID::fxCompRatio);
+    fxCompMakeupK_  = makeKnob("Makeup", ParamID::fxCompMakeup);
+    fxCompMixK_     = makeKnob("Mix",    ParamID::fxCompMix);
+
+    for (auto* k : {
+        fxDistDriveK_.get(), fxDistToneK_.get(), fxDistMixK_.get(),
+        fxChorusRateK_.get(), fxChorusDepthK_.get(), fxChorusMixK_.get(),
+        fxPhaserRateK_.get(), fxPhaserDepthK_.get(), fxPhaserFbK_.get(), fxPhaserMixK_.get(),
+        fxDelayTimeK_.get(), fxDelayFbK_.get(), fxDelayToneK_.get(), fxDelayMixK_.get(),
+        fxReverbSizeK_.get(), fxReverbDampK_.get(), fxReverbMixK_.get(),
+        fxEqLowK_.get(), fxEqMidK_.get(), fxEqHighK_.get(),
+        fxCompThreshK_.get(), fxCompRatioK_.get(), fxCompMakeupK_.get(), fxCompMixK_.get()
+    }) fxPage_.addAndMakeVisible(*k);
+
+    // Default 1040 x 730 (<= 760 px tall to fit MacBook Air ~800 px usable height), resizable
     setResizable(true, true);
-    setResizeLimits(880, 620, 1440, 980);
-    setSize(1040, 720);
+    setResizeLimits(920, 650, 1600, 1100);
+    setSize(1040, 730);
 
-    syncFromProcessorState();
-    startTimerHz(15);
+    syncFromProcessor();
+    updateTabVisibility();
+    startTimerHz(20);
 }
 
 XoxicoaSolenEditor::~XoxicoaSolenEditor()
@@ -519,351 +688,485 @@ XoxicoaSolenEditor::~XoxicoaSolenEditor()
     setLookAndFeel(nullptr);
 }
 
-void XoxicoaSolenEditor::timerCallback()
+void XoxicoaSolenEditor::setActiveTab(int tabIdx)
 {
-    const uint64_t rev = processor_.getPatchRevision();
-    const bool gen = processor_.isGenerating();
-    if (rev != seenRevision_ || gen != seenGenerating_)
-        syncFromProcessorState();
-}
-
-void XoxicoaSolenEditor::syncFromProcessorState()
-{
-    seenRevision_ = processor_.getPatchRevision();
-    seenGenerating_ = processor_.isGenerating();
-
-    const auto extra = processor_.getExtraState();
-    typeBox_.setSelectedId(std::clamp(extra.genControls.type, 0, solen::kNumSoundTypes - 1) + 1, juce::dontSendNotification);
-    moodBox_.setSelectedId(std::clamp(extra.genControls.mood, 0, solen::kNumSoundMoods - 1) + 1, juce::dontSendNotification);
-    genBright_.setValue(extra.genControls.brightness, juce::dontSendNotification);
-    genMove_.setValue(extra.genControls.movement, juce::dontSendNotification);
-    genComplex_.setValue(extra.genControls.complexity, juce::dontSendNotification);
-    genWeird_.setValue(extra.genControls.weirdness, juce::dontSendNotification);
-
-    lockOscBtn_.setToggleState(extra.locks.osc, juce::dontSendNotification);
-    lockFltBtn_.setToggleState(extra.locks.filter, juce::dontSendNotification);
-    lockEnvBtn_.setToggleState(extra.locks.env, juce::dontSendNotification);
-    lockModBtn_.setToggleState(extra.locks.mod, juce::dontSendNotification);
-    lockPlayBtn_.setToggleState(extra.locks.play, juce::dontSendNotification);
-
-    macro1_.setTitle(extra.macros[0].name);
-    macro2_.setTitle(extra.macros[1].name);
-    macro3_.setTitle(extra.macros[2].name);
-    macro4_.setTitle(extra.macros[3].name);
-
-    favBtn_.setToggleState(extra.isFavorite, juce::dontSendNotification);
-    favBtn_.setButtonText(extra.isFavorite ? "FAV *" : "FAV");
-    undoBtn_.setEnabled(processor_.canUndo());
-    redoBtn_.setEnabled(processor_.canRedo());
-    generateBtn_.setButtonText(seenGenerating_ ? "SCORING..." : "GENERATE");
-
-    rebuildHistoryBox();
-    wtDisplay_.refreshNow();
-    fltDisplay_.refreshNow();
+    activeTab_ = std::clamp(tabIdx, 0, 3);
+    if (activeTab_ == 1) waveEditor_.reloadFromProcessor();
+    if (activeTab_ == 2 && modMatrixPanel_) modMatrixPanel_->rebuildRows();
+    if (activeTab_ == 3) rebuildFxOrderBar();
+    updateTabVisibility();
     repaint();
 }
 
-void XoxicoaSolenEditor::pushGenControlsToProcessor()
+void XoxicoaSolenEditor::updateTabVisibility()
 {
-    solen::GeneratorControls c = processor_.getGeneratorControls();
-    c.type = std::max(0, typeBox_.getSelectedId() - 1);
-    c.mood = std::max(0, moodBox_.getSelectedId() - 1);
-    c.brightness = genBright_.getValue();
-    c.movement   = genMove_.getValue();
-    c.complexity = genComplex_.getValue();
-    c.weirdness  = genWeird_.getValue();
-    processor_.setGeneratorControls(c);
+    synthPage_.setVisible(activeTab_ == 0);
+    waveEditor_.setVisible(activeTab_ == 1);
+    modPage_.setVisible(activeTab_ == 2);
+    fxPage_.setVisible(activeTab_ == 3);
+
+    for (int i = 0; i < 4; ++i) {
+        auto& b = tabBtns_[static_cast<size_t>(i)];
+        b.setColour(juce::TextButton::buttonColourId, i == activeTab_ ? Palette::terracotta : Palette::bgCream);
+        b.setColour(juce::TextButton::textColourOffId, i == activeTab_ ? Palette::bgCream : Palette::inkDark);
+    }
+
+    for (int e = 0; e < 3; ++e) {
+        auto& b = envTabBtns_[static_cast<size_t>(e)];
+        b.setColour(juce::TextButton::buttonColourId, e == activeEnvTab_ ? Palette::inkDark : Palette::bgCream);
+        b.setColour(juce::TextButton::textColourOffId, e == activeEnvTab_ ? Palette::bgCream : Palette::inkDark);
+    }
+    for (int i = 0; i < 4; ++i) {
+        env1Knobs_[static_cast<size_t>(i)]->setVisible(activeEnvTab_ == 0);
+        env2Knobs_[static_cast<size_t>(i)]->setVisible(activeEnvTab_ == 1);
+        env3Knobs_[static_cast<size_t>(i)]->setVisible(activeEnvTab_ == 2);
+    }
 }
 
-void XoxicoaSolenEditor::pushLocksToProcessor()
+void XoxicoaSolenEditor::rebuildFxOrderBar()
 {
-    solen::SectionLocks l;
-    l.osc    = lockOscBtn_.getToggleState();
-    l.filter = lockFltBtn_.getToggleState();
-    l.env    = lockEnvBtn_.getToggleState();
-    l.mod    = lockModBtn_.getToggleState();
-    l.play   = lockPlayBtn_.getToggleState();
-    processor_.setSectionLocks(l);
+    const auto order = processor_.getFxOrder();
+    for (int i = 0; i < kNumEffects; ++i) {
+        const auto fx = static_cast<FxType>(order[static_cast<size_t>(i)]);
+        fxOrderLabels_[static_cast<size_t>(i)].setText(
+            juce::String(i + 1) + ". " + fxTypeName(fx), juce::dontSendNotification);
+    }
 }
 
-void XoxicoaSolenEditor::rebuildHistoryBox()
+void XoxicoaSolenEditor::updateModIndicators()
 {
-    historyEntries_ = processor_.getHistoryAndFavorites();
-    historyBox_.clear(juce::dontSendNotification);
-    int id = 1;
-    for (const auto& e : historyEntries_)
-        historyBox_.addItem(e.label, id++);
+    const auto routes = processor_.getModRoutes();
+    std::array<float, kNumModDests> sums{};
+    for (const auto& rt : routes) {
+        if (!rt.enabled || rt.dest == ModDest::None) continue;
+        sums[static_cast<size_t>(rt.dest)] += rt.depth;
+    }
+    // Update key knobs
+    osc1LevelK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc1Level)]);
+    osc1SemiK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc1Pitch)]);
+    osc1PosK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc1WtPos)]);
+    osc1DetK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc1Detune)]);
+    osc2LevelK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc2Level)]);
+    osc2SemiK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc2Pitch)]);
+    osc2PosK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc2WtPos)]);
+    osc3LevelK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc3Level)]);
+    osc3SemiK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc3Pitch)]);
+    osc3PosK_->setModIndicator(sums[static_cast<size_t>(ModDest::Osc3WtPos)]);
+    subLevelK_->setModIndicator(sums[static_cast<size_t>(ModDest::SubLevel)]);
+    noiseLevelK_->setModIndicator(sums[static_cast<size_t>(ModDest::NoiseLevel)]);
+    fltCutK_->setModIndicator(sums[static_cast<size_t>(ModDest::FilterCutoff)]);
+    fltResoK_->setModIndicator(sums[static_cast<size_t>(ModDest::FilterReso)]);
+    fltDriveK_->setModIndicator(sums[static_cast<size_t>(ModDest::FilterDrive)]);
+    masterKnob_->setModIndicator(sums[static_cast<size_t>(ModDest::MasterGain)]);
+    fxDistDriveK_->setModIndicator(sums[static_cast<size_t>(ModDest::FxDistDrive)]);
+    fxChorusMixK_->setModIndicator(sums[static_cast<size_t>(ModDest::FxChorusMix)]);
+    fxDelayMixK_->setModIndicator(sums[static_cast<size_t>(ModDest::FxDelayMix)]);
+    fxReverbMixK_->setModIndicator(sums[static_cast<size_t>(ModDest::FxReverbMix)]);
+}
+
+void XoxicoaSolenEditor::syncFromProcessor()
+{
+    const auto extra = processor_.getExtraState();
+    typeBox_.setSelectedId(std::clamp(extra.genControls.type, 0, kNumSoundTypes - 1) + 1, juce::dontSendNotification);
+    moodBox_.setSelectedId(std::clamp(extra.genControls.mood, 0, kNumSoundMoods - 1) + 1, juce::dontSendNotification);
+    brightSlider_.setValue(extra.genControls.brightness, juce::dontSendNotification);
+    moveSlider_.setValue(extra.genControls.movement, juce::dontSendNotification);
+    compSlider_.setValue(extra.genControls.complexity, juce::dontSendNotification);
+    weirdSlider_.setValue(extra.genControls.weirdness, juce::dontSendNotification);
+
+    for (int m = 0; m < 4; ++m)
+        macroKnobs_[static_cast<size_t>(m)]->setLabel(extra.macros[static_cast<size_t>(m)].name);
+
+    favBtn_.setColour(juce::TextButton::buttonColourId, extra.isFavorite ? Palette::terracotta : Palette::bgCream);
+    favBtn_.setColour(juce::TextButton::textColourOffId, extra.isFavorite ? Palette::bgCream : Palette::inkDark);
+    statusLbl_.setText(extra.patchName + "  |  " + processor_.getStatusText(), juce::dontSendNotification);
+
+    rebuildFxOrderBar();
+    updateModIndicators();
+    if (activeTab_ == 1) waveEditor_.reloadFromProcessor();
+    if (activeTab_ == 2 && modMatrixPanel_) modMatrixPanel_->rebuildRows();
 }
 
 void XoxicoaSolenEditor::refreshDisplays()
 {
-    syncFromProcessorState();
-    scope_.refreshFromScope();
-    wtDisplay_.refreshNow();
-    fltDisplay_.refreshNow();
+    syncFromProcessor();
+    scope_.repaint();
+    repaint();
 }
 
-void XoxicoaSolenEditor::drawModuleCard(juce::Graphics& g, juce::Rectangle<int> area,
-                                        const juce::String& heading, const juce::String& badge) const
+void XoxicoaSolenEditor::timerCallback()
 {
-    const auto f = area.toFloat();
-    g.setColour(panelBg);
-    g.fillRoundedRectangle(f, 8.0f);
-    g.setColour(panelBorder);
-    g.drawRoundedRectangle(f.reduced(0.5f), 8.0f, 1.1f);
-
-    auto header = area.reduced(10, 5).removeFromTop(14);
-    g.setColour(terracotta);
-    g.fillRoundedRectangle(static_cast<float>(header.getX()), static_cast<float>(header.getY() + 2), 3.0f, 10.0f, 1.5f);
-    g.setColour(inkDark);
-    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
-    g.drawText(heading, header.withTrimmedLeft(8), juce::Justification::centredLeft, false);
-
-    if (badge.isNotEmpty()) {
-        g.setColour(inkMuted);
-        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::plain)));
-        g.drawText(badge, header, juce::Justification::centredRight, false);
+    scope_.repaint();
+    const uint64_t rev = processor_.getPatchRevision();
+    if (rev != lastRevision_) {
+        lastRevision_ = rev;
+        syncFromProcessor();
     }
+    const bool busy = processor_.isGenerating();
+    genBtn_.setButtonText(busy ? "SCORING..." : "GENERATE");
 }
 
 void XoxicoaSolenEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(bgCream);
+    g.fillAll(Palette::bgCream);
 
-    // Top Header Bar
-    auto header = getLocalBounds().reduced(12, 8).removeFromTop(34);
-    g.setColour(inkDark);
-    g.setFont(juce::Font(juce::FontOptions(20.0f, juce::Font::bold)));
-    g.drawText("XOXICOA SOLEN", header.removeFromLeft(185), juce::Justification::centredLeft, false);
+    // Top bar background
+    auto topBar = getLocalBounds().removeFromTop(54);
+    g.setColour(Palette::panelBg);
+    g.fillRect(topBar);
+    g.setColour(Palette::panelBorder);
+    g.drawHorizontalLine(53, 0.0f, static_cast<float>(getWidth()));
 
-    g.setColour(terracotta);
-    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
-    g.drawText("v0.3.0  |  GENERATE", header.removeFromLeft(130), juce::Justification::centredLeft, false);
+    // Brand
+    g.setColour(Palette::inkDark);
+    g.setFont(juce::FontOptions(16.0f).withStyle("Bold"));
+    g.drawText("XOXICOA SOLEN", 12, 8, 155, 22, juce::Justification::centredLeft);
+    g.setColour(Palette::terracotta);
+    g.setFont(juce::FontOptions(10.5f).withStyle("Bold"));
+    g.drawText("v0.4 FULL ENGINE", 12, 29, 145, 16, juce::Justification::centredLeft);
 
-    // Status pill in center of header
-    auto statusArea = header.withTrimmedRight(400).reduced(4, 5);
-    if (statusArea.getWidth() > 90) {
-        g.setColour(panelBg);
-        g.fillRoundedRectangle(statusArea.toFloat(), 5.0f);
-        g.setColour(panelBorder);
-        g.drawRoundedRectangle(statusArea.toFloat().reduced(0.5f), 5.0f, 1.0f);
-        g.setColour(inkDark);
-        g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::plain)));
-        g.drawText(processor_.getStatusText(), statusArea.reduced(8, 0), juce::Justification::centredLeft, true);
+    // Persistent Generate & Macro Strip background
+    auto genStrip = getLocalBounds().withTrimmedTop(58).removeFromTop(96).reduced(10, 0);
+    drawCard(g, genStrip);
+
+    // Active page card frames
+    auto content = getLocalBounds().withTrimmedTop(160).reduced(10, 6);
+    if (activeTab_ == 0) {
+        auto topRow = content.removeFromTop(content.getHeight() * 48 / 100);
+        content.removeFromTop(8);
+        const int colW = (topRow.getWidth() - 16) / 3;
+        drawCard(g, topRow.withWidth(colW), "OSC 1");
+        drawCard(g, topRow.withX(topRow.getX() + colW + 8).withWidth(colW), "OSC 2");
+        drawCard(g, topRow.withX(topRow.getX() + 2 * (colW + 8)).withWidth(topRow.getRight() - (topRow.getX() + 2 * (colW + 8))), "OSC 3");
+
+        // Bottom row: Sub/Noise, Filter, Envelopes, Voice
+        auto b = content;
+        const int w1 = b.getWidth() * 26 / 100;
+        const int w2 = b.getWidth() * 26 / 100;
+        const int w3 = b.getWidth() * 28 / 100;
+        drawCard(g, b.removeFromLeft(w1), "SUB & NOISE");
+        b.removeFromLeft(8);
+        drawCard(g, b.removeFromLeft(w2), "FILTER");
+        b.removeFromLeft(8);
+        drawCard(g, b.removeFromLeft(w3), "ENVELOPES");
+        b.removeFromLeft(8);
+        drawCard(g, b, "VOICE");
+    } else if (activeTab_ == 1) {
+        drawCard(g, content, "HAND WAVE EDITOR - OSC 1");
+    } else if (activeTab_ == 2) {
+        auto topStrip = content.removeFromTop(54);
+        drawCard(g, topStrip, "MOD SOURCES (drag chip onto any knob)");
+        content.removeFromTop(8);
+        auto midRow = content.removeFromTop(148);
+        const int w1 = midRow.getWidth() * 44 / 100;
+        const int w2 = midRow.getWidth() * 28 / 100;
+        drawCard(g, midRow.removeFromLeft(w1), "LFO 1 & ENV2");
+        midRow.removeFromLeft(8);
+        drawCard(g, midRow.removeFromLeft(w2), "LFO 2");
+        midRow.removeFromLeft(8);
+        drawCard(g, midRow, "CONTROLLED RANDOMNESS");
+    } else if (activeTab_ == 3) {
+        auto chainBar = content.removeFromTop(60);
+        drawCard(g, chainBar, "REORDERABLE FX CHAIN (click < / > to reorder signal flow)");
+        content.removeFromTop(8);
+        auto row1 = content.removeFromTop(content.getHeight() / 2 - 4);
+        content.removeFromTop(8);
+        auto row2 = content;
+        const int c4 = (row1.getWidth() - 24) / 4;
+        for (int i = 0; i < 4; ++i)
+            drawCard(g, row1.withX(row1.getX() + i * (c4 + 8)).withWidth(c4));
+        const int c3 = (row2.getWidth() - 16) / 3;
+        for (int i = 0; i < 3; ++i)
+            drawCard(g, row2.withX(row2.getX() + i * (c3 + 8)).withWidth(c3));
     }
-
-    // Module Cards
-    drawModuleCard(g, genCard_,   "GENERATE ENGINE", "OFFLINE SCORED  |  LOCKS:");
-    drawModuleCard(g, macroCard_, "NAMED MACROS",    "PER-SOUND");
-    drawModuleCard(g, oscCard_,   "OSC 1 + SUB",     "BAND-LIMITED WAVETABLE");
-    drawModuleCard(g, fltCard_,   "FILTER",          "SPLIT-FOLD & ANALOG");
-    drawModuleCard(g, env1Card_,  "AMP ENV");
-    drawModuleCard(g, env2Card_,  "FILTER ENV");
-    drawModuleCard(g, modCard_,   "MOD (LFO & WT)");
-    drawModuleCard(g, punchCard_, "808 PUNCH");
-    drawModuleCard(g, playCard_,  "PLAY & OUT");
 }
 
 void XoxicoaSolenEditor::resized()
 {
-    auto area = getLocalBounds().reduced(12, 8);
+    auto area = getLocalBounds();
 
-    // 1. Header Bar (34 px)
-    auto header = area.removeFromTop(34);
-    auto rightHdr = header.removeFromRight(396);
-    qualityMode_.setBounds(rightHdr.removeFromRight(110).reduced(2, 4));
-    saveWavBtn_.setBounds(rightHdr.removeFromRight(72).reduced(2, 4));
-    dragWavPill_.setBounds(rightHdr.removeFromRight(74).reduced(2, 4));
-    favBtn_.setBounds(rightHdr.removeFromRight(46).reduced(2, 4));
-    redoBtn_.setBounds(rightHdr.removeFromRight(46).reduced(2, 4));
-    undoBtn_.setBounds(rightHdr.removeFromRight(46).reduced(2, 4));
-
-    area.removeFromTop(6);
-
-    // 2. Generate Hero Card (106 px)
-    genCard_ = area.removeFromTop(106);
-    {
-        auto inner = genCard_.reduced(10, 6);
-        inner.removeFromTop(16);
-
-        // Big GENERATE button
-        generateBtn_.setBounds(inner.removeFromLeft(138).reduced(0, 2));
-        inner.removeFromLeft(8);
-
-        // 2x2 action grid: MUTATE, BREED / SET B, MORE LIKE THIS
-        auto actCol = inner.removeFromLeft(166);
-        auto actTop = actCol.removeFromTop(actCol.getHeight() / 2);
-        mutateBtn_.setBounds(actTop.removeFromLeft(80).reduced(2));
-        breedBtn_.setBounds(actTop.reduced(2));
-        setBBtn_.setBounds(actCol.removeFromLeft(56).reduced(2));
-        moreLikeBtn_.setBounds(actCol.reduced(2));
-        inner.removeFromLeft(8);
-
-        // Type + Mood dropdowns stacked cleanly
-        auto selCol = inner.removeFromLeft(118);
-        auto typeRow = selCol.removeFromTop(selCol.getHeight() / 2);
-        typeLabel_.setBounds(typeRow.removeFromTop(12));
-        typeBox_.setBounds(typeRow.reduced(0, 1));
-        moodLabel_.setBounds(selCol.removeFromTop(12));
-        moodBox_.setBounds(selCol.reduced(0, 1));
-        inner.removeFromLeft(6);
-
-        // 4 Generator knobs (BRIGHT, MOVE, COMPLEX, WEIRD)
-        auto knobsCol = inner.removeFromLeft(264);
-        const int kw = knobsCol.getWidth() / 4;
-        genBright_.setBounds(knobsCol.removeFromLeft(kw).reduced(2, 0));
-        genMove_.setBounds(knobsCol.removeFromLeft(kw).reduced(2, 0));
-        genComplex_.setBounds(knobsCol.removeFromLeft(kw).reduced(2, 0));
-        genWeird_.setBounds(knobsCol.reduced(2, 0));
-        inner.removeFromLeft(8);
-
-        // Right: History/Favs box on top, 5 Section Locks on bottom
-        auto histTop = inner.removeFromTop(38);
-        historyLabel_.setBounds(histTop.removeFromTop(12));
-        historyBox_.setBounds(histTop.reduced(0, 1));
-        inner.removeFromTop(4);
-        auto lockRow = inner;
-        const int lw = lockRow.getWidth() / 5;
-        lockOscBtn_.setBounds(lockRow.removeFromLeft(lw).reduced(2, 4));
-        lockFltBtn_.setBounds(lockRow.removeFromLeft(lw).reduced(2, 4));
-        lockEnvBtn_.setBounds(lockRow.removeFromLeft(lw).reduced(2, 4));
-        lockModBtn_.setBounds(lockRow.removeFromLeft(lw).reduced(2, 4));
-        lockPlayBtn_.setBounds(lockRow.reduced(2, 4));
+    // --- Top Bar (54 px) ---
+    auto topBar = area.removeFromTop(54).reduced(10, 8);
+    topBar.removeFromLeft(150); // brand
+    for (int i = 0; i < 4; ++i) {
+        tabBtns_[static_cast<size_t>(i)].setBounds(topBar.removeFromLeft(82).reduced(2));
     }
+    topBar.removeFromLeft(10);
+    qualityBox_.setBounds(topBar.removeFromLeft(110).reduced(2));
+    tuningBox_.setBounds(topBar.removeFromLeft(126).reduced(2));
+    loadSclBtn_.setBounds(topBar.removeFromLeft(40).reduced(2));
 
-    area.removeFromTop(8);
+    scope_.setBounds(topBar.removeFromRight(120).reduced(2));
+    topBar.removeFromRight(6);
+    masterKnob_->setBounds(topBar.removeFromRight(66).expanded(0, 6));
 
-    // 3. Macros + 3 Live Displays Row (104 px)
-    auto midRow = area.removeFromTop(104);
-    macroCard_ = midRow.removeFromLeft(316);
-    {
-        auto inner = macroCard_.reduced(8, 6);
-        inner.removeFromTop(15);
-        const int mw = inner.getWidth() / 4;
-        macro1_.setBounds(inner.removeFromLeft(mw).reduced(2, 0));
-        macro2_.setBounds(inner.removeFromLeft(mw).reduced(2, 0));
-        macro3_.setBounds(inner.removeFromLeft(mw).reduced(2, 0));
-        macro4_.setBounds(inner.reduced(2, 0));
-    }
-    midRow.removeFromLeft(8);
-    const int dispW = (midRow.getWidth() - 16) / 3;
-    wtDisplay_.setBounds(midRow.removeFromLeft(dispW));
-    midRow.removeFromLeft(8);
-    fltDisplay_.setBounds(midRow.removeFromLeft(dispW));
-    midRow.removeFromLeft(8);
-    scope_.setBounds(midRow);
+    // --- Persistent Generate & Macro Strip (96 px) ---
+    area.removeFromTop(4);
+    auto genStrip = area.removeFromTop(96).reduced(18, 6);
+    auto macroZone = genStrip.removeFromRight(290);
+    genStrip.removeFromRight(10);
 
-    area.removeFromTop(8);
+    auto gRow1 = genStrip.removeFromTop(30);
+    genBtn_.setBounds(gRow1.removeFromLeft(96).reduced(1));
+    gRow1.removeFromLeft(4);
+    typeBox_.setBounds(gRow1.removeFromLeft(82).reduced(1));
+    moodBox_.setBounds(gRow1.removeFromLeft(84).reduced(1));
+    gRow1.removeFromLeft(4);
+    mutateBtn_.setBounds(gRow1.removeFromLeft(56).reduced(1));
+    breedBtn_.setBounds(gRow1.removeFromLeft(52).reduced(1));
+    setBBtn_.setBounds(gRow1.removeFromLeft(44).reduced(1));
+    moreBtn_.setBounds(gRow1.removeFromLeft(46).reduced(1));
+    undoBtn_.setBounds(gRow1.removeFromLeft(44).reduced(1));
+    redoBtn_.setBounds(gRow1.removeFromLeft(44).reduced(1));
+    favBtn_.setBounds(gRow1.removeFromLeft(38).reduced(1));
+    dragWavBtn_.setBounds(gRow1.removeFromLeft(std::min(72, gRow1.getWidth())).reduced(1));
 
-    // 4. Row 1 Modules (OSC 1 + SUB | FILTER)
-    const int rowGap = 8;
-    const int rowH = (area.getHeight() - rowGap) / 2;
-
-    auto row1 = area.removeFromTop(rowH);
-    oscCard_ = row1.removeFromLeft(static_cast<int>(row1.getWidth() * 0.56f));
-    row1.removeFromLeft(8);
-    fltCard_ = row1;
-
-    // OSC 1 + SUB layout
-    {
-        auto inner = oscCard_.reduced(10, 6);
-        inner.removeFromTop(18);
-        auto topBar = inner.removeFromTop(38);
-        const int cw = (topBar.getWidth() - 12) / 3;
-        oscWtSource_.setBounds(topBar.removeFromLeft(cw));
-        topBar.removeFromLeft(6);
-        oscTable_.setBounds(topBar.removeFromLeft(cw));
-        topBar.removeFromLeft(6);
-        oscWave_.setBounds(topBar);
-
-        inner.removeFromTop(6);
-        const int kw = inner.getWidth() / 6;
-        oscWtPos_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        oscUnison_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        oscDetune_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        oscWidth_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        oscLevel_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        subLevel_.setBounds(inner.reduced(2, 0));
-    }
-
-    // FILTER layout
-    {
-        auto inner = fltCard_.reduced(10, 6);
-        inner.removeFromTop(18);
-        auto topBar = inner.removeFromTop(38);
-        const int half = (topBar.getWidth() - 8) / 2;
-        fltType_.setBounds(topBar.removeFromLeft(half));
-        topBar.removeFromLeft(8);
-        fltSplitMode_.setBounds(topBar);
-
-        inner.removeFromTop(6);
-        const int kw = inner.getWidth() / 4;
-        fltCutoff_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        fltReso_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        fltDrive_.setBounds(inner.removeFromLeft(kw).reduced(2, 0));
-        fltEnvAmt_.setBounds(inner.reduced(2, 0));
-    }
-
-    area.removeFromTop(rowGap);
-
-    // 5. Row 2 Modules (AMP ENV | FILTER ENV | MOD | 808 PUNCH | PLAY & OUT)
-    auto row2 = area;
-    const int totalW = row2.getWidth() - 32; // four 8px gaps
-    env1Card_  = row2.removeFromLeft(static_cast<int>(totalW * 0.20f));
-    row2.removeFromLeft(8);
-    env2Card_  = row2.removeFromLeft(static_cast<int>(totalW * 0.20f));
-    row2.removeFromLeft(8);
-    modCard_   = row2.removeFromLeft(static_cast<int>(totalW * 0.25f));
-    row2.removeFromLeft(8);
-    punchCard_ = row2.removeFromLeft(static_cast<int>(totalW * 0.12f));
-    row2.removeFromLeft(8);
-    playCard_  = row2;
-
-    auto layout2x2 = [](juce::Rectangle<int> card, KnobCell& a, KnobCell& b, KnobCell& c, KnobCell& d) {
-        auto inner = card.reduced(6, 6);
-        inner.removeFromTop(16);
-        auto top = inner.removeFromTop(inner.getHeight() / 2);
-        a.setBounds(top.removeFromLeft(top.getWidth() / 2).reduced(2, 0));
-        b.setBounds(top.reduced(2, 0));
-        c.setBounds(inner.removeFromLeft(inner.getWidth() / 2).reduced(2, 0));
-        d.setBounds(inner.reduced(2, 0));
+    genStrip.removeFromTop(4);
+    auto gRow2 = genStrip.removeFromTop(24);
+    const int sw = gRow2.getWidth() / 4;
+    auto placeGenSlider = [&](juce::Label& l, juce::Slider& s) {
+        auto cell = gRow2.removeFromLeft(sw).reduced(2, 0);
+        l.setBounds(cell.removeFromLeft(42));
+        s.setBounds(cell);
     };
+    placeGenSlider(brightLbl_, brightSlider_);
+    placeGenSlider(moveLbl_,   moveSlider_);
+    placeGenSlider(compLbl_,   compSlider_);
+    placeGenSlider(weirdLbl_,  weirdSlider_);
 
-    layout2x2(env1Card_, env1Attack_, env1Decay_, env1Sustain_, env1Release_);
-    layout2x2(env2Card_, env2Attack_, env2Decay_, env2Sustain_, env2Release_);
+    genStrip.removeFromTop(2);
+    statusLbl_.setBounds(genStrip);
 
-    // MOD card (LFO Shape on top, 4 knobs in 2x2 or 4-across below)
+    const int mw = macroZone.getWidth() / 4;
+    for (int m = 0; m < 4; ++m)
+        macroKnobs_[static_cast<size_t>(m)]->setBounds(macroZone.removeFromLeft(mw).reduced(2, 0));
+
+    // --- Tab Content Area ---
+    area.removeFromTop(6);
+    auto content = area.reduced(10, 6);
+    synthPage_.setBounds(content);
+    waveEditor_.setBounds(content.withTrimmedTop(20));
+    modPage_.setBounds(content);
+    fxPage_.setBounds(content);
+
+    // Layout Tab 0: SYNTH
     {
-        auto inner = modCard_.reduced(8, 6);
-        inner.removeFromTop(16);
-        lfoShape_.setBounds(inner.removeFromTop(36));
-        inner.removeFromTop(4);
-        const int kw = inner.getWidth() / 4;
-        lfoRate_.setBounds(inner.removeFromLeft(kw).reduced(1, 0));
-        lfoToWt_.setBounds(inner.removeFromLeft(kw).reduced(1, 0));
-        lfoToCut_.setBounds(inner.removeFromLeft(kw).reduced(1, 0));
-        env2ToWt_.setBounds(inner.reduced(1, 0));
+        auto b = synthPage_.getLocalBounds();
+        auto topRow = b.removeFromTop(b.getHeight() * 48 / 100);
+        b.removeFromTop(8);
+        const int colW = (topRow.getWidth() - 16) / 3;
+
+        auto layoutOscCard = [](juce::Rectangle<int> card,
+                                juce::ComboBox& modeBox, juce::ComboBox& tblBox, juce::Component* extraBtn,
+                                std::array<ModKnob*, 6> knobs) {
+            card = card.reduced(10, 8);
+            card.removeFromTop(18);
+            auto comboRow = card.removeFromTop(24);
+            modeBox.setBounds(comboRow.removeFromLeft(94).reduced(1));
+            comboRow.removeFromLeft(4);
+            if (extraBtn != nullptr) {
+                extraBtn->setBounds(comboRow.removeFromRight(74).reduced(1));
+                comboRow.removeFromRight(4);
+            }
+            tblBox.setBounds(comboRow.reduced(1));
+            card.removeFromTop(6);
+            auto r1 = card.removeFromTop(card.getHeight() / 2);
+            auto r2 = card;
+            const int kw = r1.getWidth() / 3;
+            for (int i = 0; i < 3; ++i) knobs[static_cast<size_t>(i)]->setBounds(r1.removeFromLeft(kw).reduced(2));
+            for (int i = 3; i < 6; ++i) knobs[static_cast<size_t>(i)]->setBounds(r2.removeFromLeft(kw).reduced(2));
+        };
+
+        layoutOscCard(topRow.withWidth(colW), osc1ModeBox_, osc1TableBox_, &osc1SrcBox_,
+                      { osc1LevelK_.get(), osc1SemiK_.get(), osc1PosK_.get(), osc1DetK_.get(), osc1UniK_.get(), osc1WidthK_.get() });
+        layoutOscCard(topRow.withX(topRow.getX() + colW + 8).withWidth(colW), osc2ModeBox_, osc2TableBox_, &loadWavBtn_,
+                      { osc2LevelK_.get(), osc2SemiK_.get(), osc2PosK_.get(), osc2DetK_.get(), osc2UniK_.get(), osc2WidthK_.get() });
+        layoutOscCard(topRow.withX(topRow.getX() + 2 * (colW + 8)).withWidth(topRow.getRight() - (topRow.getX() + 2 * (colW + 8))),
+                      osc3ModeBox_, osc3TableBox_, nullptr,
+                      { osc3LevelK_.get(), osc3SemiK_.get(), osc3PosK_.get(), osc3DetK_.get(), osc3UniK_.get(), osc3WidthK_.get() });
+
+        // Bottom Row
+        const int w1 = b.getWidth() * 26 / 100;
+        const int w2 = b.getWidth() * 26 / 100;
+        const int w3 = b.getWidth() * 28 / 100;
+
+        // Sub & Noise
+        {
+            auto c = b.removeFromLeft(w1).reduced(10, 8);
+            c.removeFromTop(18);
+            noiseTypeBox_.setBounds(c.removeFromTop(24).reduced(1));
+            c.removeFromTop(6);
+            auto r1 = c.removeFromTop(c.getHeight() / 2);
+            auto r2 = c;
+            const int kw = r1.getWidth() / 3;
+            subLevelK_->setBounds(r1.removeFromLeft(kw).reduced(2));
+            punchAmtK_->setBounds(r1.removeFromLeft(kw).reduced(2));
+            punchDecK_->setBounds(r1.reduced(2));
+            noiseLevelK_->setBounds(r2.removeFromLeft(r2.getWidth() / 2).reduced(2));
+            noiseToneK_->setBounds(r2.reduced(2));
+        }
+        b.removeFromLeft(8);
+
+        // Filter
+        {
+            auto c = b.removeFromLeft(w2).reduced(10, 8);
+            c.removeFromTop(18);
+            auto cr = c.removeFromTop(24);
+            fltTypeBox_.setBounds(cr.removeFromLeft(cr.getWidth() / 2).reduced(1));
+            fltSplitBox_.setBounds(cr.reduced(1));
+            c.removeFromTop(6);
+            auto r1 = c.removeFromTop(c.getHeight() / 2);
+            auto r2 = c;
+            fltCutK_->setBounds(r1.removeFromLeft(r1.getWidth() / 2).reduced(2));
+            fltResoK_->setBounds(r1.reduced(2));
+            fltEnvK_->setBounds(r2.removeFromLeft(r2.getWidth() / 2).reduced(2));
+            fltDriveK_->setBounds(r2.reduced(2));
+        }
+        b.removeFromLeft(8);
+
+        // Envelopes
+        {
+            auto c = b.removeFromLeft(w3).reduced(10, 8);
+            c.removeFromTop(18);
+            auto tabRow = c.removeFromTop(24);
+            const int tw = tabRow.getWidth() / 3;
+            for (int e = 0; e < 3; ++e)
+                envTabBtns_[static_cast<size_t>(e)].setBounds(tabRow.removeFromLeft(tw).reduced(1));
+            c.removeFromTop(6);
+            auto r1 = c.removeFromTop(c.getHeight() / 2);
+            auto r2 = c;
+            auto placeEnv = [&](std::array<std::unique_ptr<ModKnob>, 4>& arr) {
+                arr[0]->setBounds(r1.withWidth(r1.getWidth() / 2).reduced(2));
+                arr[1]->setBounds(r1.withTrimmedLeft(r1.getWidth() / 2).reduced(2));
+                arr[2]->setBounds(r2.withWidth(r2.getWidth() / 2).reduced(2));
+                arr[3]->setBounds(r2.withTrimmedLeft(r2.getWidth() / 2).reduced(2));
+            };
+            placeEnv(env1Knobs_);
+            placeEnv(env2Knobs_);
+            placeEnv(env3Knobs_);
+        }
+        b.removeFromLeft(8);
+
+        // Voice
+        {
+            auto c = b.reduced(10, 8);
+            c.removeFromTop(18);
+            voiceModeBox_.setBounds(c.removeFromTop(24).reduced(1));
+            c.removeFromTop(6);
+            auto r1 = c.removeFromTop(c.getHeight() / 2);
+            auto r2 = c;
+            glideK_->setBounds(r1.removeFromLeft(r1.getWidth() / 2).reduced(2));
+            bendK_->setBounds(r1.reduced(2));
+            velSensK_->setBounds(r2.reduced(2));
+        }
     }
 
-    // 808 PUNCH card
+    // Layout Tab 2: MOD
     {
-        auto inner = punchCard_.reduced(6, 6);
-        inner.removeFromTop(16);
-        const int h = inner.getHeight() / 2;
-        punchAmt_.setBounds(inner.removeFromTop(h).reduced(2, 0));
-        punchDecay_.setBounds(inner.reduced(2, 0));
+        auto b = modPage_.getLocalBounds();
+        auto chipBar = b.removeFromTop(54).reduced(10, 6);
+        chipBar.removeFromTop(18);
+        const int cw = chipBar.getWidth() / kNumModSources;
+        for (int s = 0; s < kNumModSources; ++s)
+            modChips_[static_cast<size_t>(s)]->setBounds(chipBar.removeFromLeft(cw).reduced(2));
+
+        b.removeFromTop(8);
+        auto midRow = b.removeFromTop(148);
+        const int w1 = midRow.getWidth() * 44 / 100;
+        const int w2 = midRow.getWidth() * 28 / 100;
+
+        // LFO 1
+        {
+            auto c = midRow.removeFromLeft(w1).reduced(10, 8);
+            c.removeFromTop(18);
+            auto cr = c.removeFromTop(24);
+            lfo1ShapeBox_.setBounds(cr.removeFromLeft(cr.getWidth() / 2).reduced(1));
+            lfo1SyncBox_.setBounds(cr.reduced(1));
+            c.removeFromTop(4);
+            const int kw = c.getWidth() / 4;
+            lfo1RateK_->setBounds(c.removeFromLeft(kw).reduced(2));
+            lfo1ToWtK_->setBounds(c.removeFromLeft(kw).reduced(2));
+            lfo1ToCutK_->setBounds(c.removeFromLeft(kw).reduced(2));
+            env2ToWtK_->setBounds(c.reduced(2));
+        }
+        midRow.removeFromLeft(8);
+
+        // LFO 2
+        {
+            auto c = midRow.removeFromLeft(w2).reduced(10, 8);
+            c.removeFromTop(18);
+            auto cr = c.removeFromTop(24);
+            lfo2ShapeBox_.setBounds(cr.removeFromLeft(cr.getWidth() / 2).reduced(1));
+            lfo2SyncBox_.setBounds(cr.reduced(1));
+            c.removeFromTop(4);
+            lfo2RateK_->setBounds(c.reduced(2));
+        }
+        midRow.removeFromLeft(8);
+
+        // Random
+        {
+            auto c = midRow.reduced(10, 8);
+            c.removeFromTop(24);
+            randLockBtn_.setBounds(c.removeFromTop(28));
+            c.removeFromTop(8);
+            rerollSeedBtn_.setBounds(c.removeFromTop(28).withWidth(110));
+        }
+
+        b.removeFromTop(8);
+        if (modMatrixPanel_)
+            modMatrixPanel_->setBounds(b);
     }
 
-    // PLAY & OUT card
+    // Layout Tab 3: FX
     {
-        auto inner = playCard_.reduced(8, 6);
-        inner.removeFromTop(16);
-        voiceMode_.setBounds(inner.removeFromTop(36));
-        inner.removeFromTop(4);
-        const int kw = inner.getWidth() / 4;
-        glideMs_.setBounds(inner.removeFromLeft(kw).reduced(1, 0));
-        bendRange_.setBounds(inner.removeFromLeft(kw).reduced(1, 0));
-        velSens_.setBounds(inner.removeFromLeft(kw).reduced(1, 0));
-        masterGain_.setBounds(inner.reduced(1, 0));
+        auto b = fxPage_.getLocalBounds();
+        auto chainBar = b.removeFromTop(60).reduced(10, 6);
+        chainBar.removeFromTop(18);
+        const int slotW = chainBar.getWidth() / kNumEffects;
+        for (int i = 0; i < kNumEffects; ++i) {
+            auto slot = chainBar.removeFromLeft(slotW).reduced(3, 1);
+            fxMoveLeftBtns_[static_cast<size_t>(i)].setBounds(slot.removeFromLeft(22));
+            fxMoveRightBtns_[static_cast<size_t>(i)].setBounds(slot.removeFromRight(22));
+            fxOrderLabels_[static_cast<size_t>(i)].setBounds(slot.reduced(2, 0));
+        }
+
+        b.removeFromTop(8);
+        auto row1 = b.removeFromTop(b.getHeight() / 2 - 4);
+        b.removeFromTop(8);
+        auto row2 = b;
+
+        auto layoutFxCard = [](juce::Rectangle<int> card, juce::ToggleButton& onBtn,
+                               juce::ComboBox* optBox, std::initializer_list<ModKnob*> knobs) {
+            card = card.reduced(8, 6);
+            auto hdr = card.removeFromTop(24);
+            if (optBox != nullptr) {
+                optBox->setBounds(hdr.removeFromRight(84).reduced(1));
+                hdr.removeFromRight(4);
+            }
+            onBtn.setBounds(hdr);
+            card.removeFromTop(6);
+            const int n = static_cast<int>(knobs.size());
+            const int kw = card.getWidth() / std::max(1, n);
+            for (auto* k : knobs)
+                k->setBounds(card.removeFromLeft(kw).reduced(2));
+        };
+
+        const int c4 = (row1.getWidth() - 24) / 4;
+        layoutFxCard(row1.withWidth(c4), fxDistOnBtn_, &fxDistTypeBox_,
+                     { fxDistDriveK_.get(), fxDistToneK_.get(), fxDistMixK_.get() });
+        layoutFxCard(row1.withX(row1.getX() + c4 + 8).withWidth(c4), fxChorusOnBtn_, nullptr,
+                     { fxChorusRateK_.get(), fxChorusDepthK_.get(), fxChorusMixK_.get() });
+        layoutFxCard(row1.withX(row1.getX() + 2 * (c4 + 8)).withWidth(c4), fxPhaserOnBtn_, nullptr,
+                     { fxPhaserRateK_.get(), fxPhaserDepthK_.get(), fxPhaserFbK_.get(), fxPhaserMixK_.get() });
+        layoutFxCard(row1.withX(row1.getX() + 3 * (c4 + 8)).withWidth(c4), fxDelayOnBtn_, &fxDelaySyncBox_,
+                     { fxDelayTimeK_.get(), fxDelayFbK_.get(), fxDelayToneK_.get(), fxDelayMixK_.get() });
+
+        const int c3 = (row2.getWidth() - 16) / 3;
+        layoutFxCard(row2.withWidth(c3), fxReverbOnBtn_, nullptr,
+                     { fxReverbSizeK_.get(), fxReverbDampK_.get(), fxReverbMixK_.get() });
+        layoutFxCard(row2.withX(row2.getX() + c3 + 8).withWidth(c3), fxEqOnBtn_, nullptr,
+                     { fxEqLowK_.get(), fxEqMidK_.get(), fxEqHighK_.get() });
+        layoutFxCard(row2.withX(row2.getX() + 2 * (c3 + 8)).withWidth(c3), fxCompOnBtn_, nullptr,
+                     { fxCompThreshK_.get(), fxCompRatioK_.get(), fxCompMakeupK_.get(), fxCompMixK_.get() });
     }
 }

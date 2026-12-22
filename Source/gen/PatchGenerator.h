@@ -19,6 +19,8 @@ struct PatchRecipe {
     EngineParams params;
     EmbeddedWavetable customWt;
     std::array<MacroDefinition, 4> macros{};
+    std::vector<ModRoute> modRoutes;
+    std::array<int, kNumEffects> fxOrder = { 0, 1, 2, 3, 4, 5, 6 };
     juce::String name = "Init Solen";
     SoundType type = SoundType::S808;
     SoundMood mood = SoundMood::Rage;
@@ -489,6 +491,126 @@ public:
             }
         }
 
+
+        // --- Stage 4 Engine Enrichment (tasteful Osc 2, Noise, ModMatrix & FX per sound type) ---
+        p.osc1Mode = 0; // Keep Osc 1 custom wavetable by default
+        p.osc1Semi = 0;
+        p.osc2Level = 0.0f;
+        p.osc3Level = 0.0f;
+        p.noiseLevel = 0.0f;
+        p.fx = FxParams{};
+        rec.modRoutes.clear();
+
+        const SoundType type = rec.type;
+        if (type == SoundType::S808) {
+            // Keep 808 sub 100% mono-safe & punchy; add subtle optional drive/comp and wider pitch/harmonic variety
+            p.fx.distOn = (rng.nextFloat() < (0.35f + 0.35f * cmp));
+            p.fx.distType = rng.rangeInt(0, 2);
+            p.fx.distDrive = rng.range(0.15f, 0.55f);
+            p.fx.distTone = rng.range(0.35f, 0.78f);
+            p.fx.distMix = rng.range(0.12f, 0.38f);
+            p.fx.compOn = true;
+            p.fx.compThreshDb = rng.range(-18.0f, -10.0f);
+            p.fx.compRatio = rng.range(2.5f, 5.5f);
+            p.fx.compMakeupDb = rng.range(0.5f, 2.5f);
+            p.fx.compMix = 0.75f;
+        } else if (type == SoundType::Bass) {
+            if (rng.nextFloat() < 0.55f) {
+                p.osc2Mode = rng.nextFloat() < 0.5f ? 1 : 0; // FM or WT layer
+                p.osc2Table = rng.rangeInt(0, 7);
+                p.osc2WtPos = rng.range(0.15f, 0.75f);
+                p.osc2Semi = (rng.nextFloat() < 0.5f) ? 0 : -12;
+                p.osc2Level = rng.range(0.18f, 0.42f);
+            }
+            p.fx.distOn = (rng.nextFloat() < 0.65f);
+            p.fx.distDrive = rng.range(0.20f, 0.60f);
+            p.fx.distMix = rng.range(0.18f, 0.45f);
+            p.fx.compOn = true;
+            p.fx.compThreshDb = -14.0f;
+            p.fx.compRatio = 3.5f;
+            p.fx.compMakeupDb = 1.5f;
+        } else if (type == SoundType::Lead) {
+            if (rng.nextFloat() < 0.60f) {
+                p.osc2Mode = rng.rangeInt(0, 1); // WT or FM
+                p.osc2Table = rng.rangeInt(0, 7);
+                p.osc2WtPos = rng.range(0.20f, 0.85f);
+                p.osc2Semi = (rng.nextFloat() < 0.4f) ? 12 : 0;
+                p.osc2DetuneCents = rng.range(6.0f, 18.0f);
+                p.osc2Unison = rng.rangeInt(1, 3);
+                p.osc2Level = rng.range(0.20f, 0.45f);
+            }
+            p.fx.chorusOn = (rng.nextFloat() < 0.45f);
+            p.fx.chorusMix = rng.range(0.15f, 0.35f);
+            p.fx.delayOn = (rng.nextFloat() < 0.45f);
+            p.fx.delaySync = 2; // 1/8
+            p.fx.delayFeedback = rng.range(0.22f, 0.42f);
+            p.fx.delayMix = rng.range(0.12f, 0.26f);
+            p.fx.reverbOn = (rng.nextFloat() < 0.40f);
+            p.fx.reverbSize = rng.range(0.35f, 0.65f);
+            p.fx.reverbMix = rng.range(0.10f, 0.24f);
+            rec.modRoutes.push_back({ ModSource::Velocity, ModDest::FilterCutoff, rng.range(0.12f, 0.32f), true });
+        } else if (type == SoundType::Pad) {
+            p.osc2Mode = rng.nextFloat() < 0.45f ? 2 : 0; // Granular or WT
+            p.osc2Table = rng.rangeInt(0, 5);
+            p.osc2WtPos = rng.range(0.15f, 0.80f);
+            p.osc2Semi = (rng.nextFloat() < 0.5f) ? 12 : 0;
+            p.osc2Unison = 2;
+            p.osc2Level = rng.range(0.22f, 0.48f);
+            p.noiseType = 2; // Air
+            p.noiseLevel = rng.range(0.02f, 0.10f);
+            p.fx.chorusOn = true;
+            p.fx.chorusMix = rng.range(0.20f, 0.45f);
+            p.fx.reverbOn = true;
+            p.fx.reverbSize = rng.range(0.55f, 0.85f);
+            p.fx.reverbMix = rng.range(0.22f, 0.42f);
+            rec.modRoutes.push_back({ ModSource::Lfo2, ModDest::Osc2WtPos, rng.range(0.18f, 0.45f), true });
+        } else if (type == SoundType::Pluck || type == SoundType::Bell) {
+            if (rng.nextFloat() < 0.60f) {
+                p.osc2Mode = (type == SoundType::Pluck) ? 4 : 1; // PhysModel for Pluck, FM for Bell
+                p.osc2Table = rng.rangeInt(2, 7);
+                p.osc2WtPos = rng.range(0.30f, 0.85f);
+                p.osc2Semi = (type == SoundType::Bell) ? 12 : 0;
+                p.osc2Level = rng.range(0.22f, 0.50f);
+            }
+            p.noiseType = 0;
+            p.noiseLevel = rng.range(0.0f, 0.08f);
+            p.fx.delayOn = (rng.nextFloat() < 0.50f);
+            p.fx.delaySync = 3; // 1/8D
+            p.fx.delayMix = rng.range(0.14f, 0.28f);
+            p.fx.reverbOn = true;
+            p.fx.reverbSize = rng.range(0.40f, 0.72f);
+            p.fx.reverbMix = rng.range(0.16f, 0.34f);
+            rec.modRoutes.push_back({ ModSource::Velocity, ModDest::FilterCutoff, rng.range(0.15f, 0.38f), true });
+        } else if (type == SoundType::Keys) {
+            if (rng.nextFloat() < 0.60f) {
+                p.osc2Mode = 3; // Sample (Ceramic Tine / Glass Choir)
+                p.osc2Table = rng.rangeInt(0, 5);
+                p.osc2WtPos = rng.range(0.0f, 0.25f);
+                p.osc2Level = rng.range(0.25f, 0.52f);
+            }
+            p.fx.chorusOn = (rng.nextFloat() < 0.55f);
+            p.fx.chorusMix = rng.range(0.14f, 0.32f);
+            p.fx.reverbOn = true;
+            p.fx.reverbSize = rng.range(0.35f, 0.62f);
+            p.fx.reverbMix = rng.range(0.14f, 0.28f);
+        } else {
+            // Texture & FX
+            p.osc2Mode = rng.rangeInt(1, 4);
+            p.osc2Table = rng.rangeInt(0, 7);
+            p.osc2WtPos = rng.range(0.10f, 0.90f);
+            p.osc2Level = rng.range(0.25f, 0.55f);
+            p.noiseType = rng.rangeInt(0, 3);
+            p.noiseLevel = rng.range(0.06f, 0.22f);
+            p.fx.phaserOn = (rng.nextFloat() < 0.55f);
+            p.fx.phaserMix = rng.range(0.25f, 0.55f);
+            p.fx.delayOn = true;
+            p.fx.delayMix = rng.range(0.18f, 0.38f);
+            p.fx.reverbOn = true;
+            p.fx.reverbSize = rng.range(0.60f, 0.88f);
+            p.fx.reverbMix = rng.range(0.25f, 0.48f);
+            rec.modRoutes.push_back({ ModSource::Random, ModDest::FilterCutoff, rng.range(-0.25f, 0.35f), true });
+        }
+
         // Clamp every parameter strictly into its valid APVTS range
         clampEngineParams(p);
         return rec;
@@ -612,6 +734,10 @@ public:
                     rpd.customWt = CustomWavetable::buildFromEmbedded(rec.customWt);
                     rpd.macros = rec.macros;
                     rpd.hasMacroRoutes = true;
+                    rpd.fxOrder = rec.fxOrder;
+                    rpd.numModRoutes = std::min(static_cast<int>(rec.modRoutes.size()), kMaxModRoutes);
+                    for (int mr = 0; mr < rpd.numModRoutes; ++mr)
+                        rpd.modRoutes[static_cast<size_t>(mr)] = rec.modRoutes[static_cast<size_t>(mr)];
                     auto rep = AudioScorer::evaluatePatch(eng, rec.params, &rpd, rec.type);
                     if (rep.fingerprint.valid)
                         out.push_back(rep.fingerprint);
@@ -663,7 +789,7 @@ public:
             return best;
         }
 
-        const float dupThresh = 0.992f; // reject near-identical spectral/envelope clones
+        const float dupThresh = (static_cast<SoundType>(ctrl.type) == SoundType::S808) ? 0.9965f : 0.992f; // tuned for 808 diversity
         PatchRecipe fallbackPassing;
         bool haveFallback = false;
 

@@ -53,6 +53,73 @@ XoxicoaSolenProcessor::XoxicoaSolenProcessor()
     pMacros_[2]    = apvts_.getRawParameterValue(macro3);
     pMacros_[3]    = apvts_.getRawParameterValue(macro4);
 
+    // Stage 4
+    pOsc1Mode_     = apvts_.getRawParameterValue(osc1Mode);
+    pOsc1Semi_     = apvts_.getRawParameterValue(osc1Semi);
+    pOsc2Mode_     = apvts_.getRawParameterValue(osc2Mode);
+    pOsc2Table_    = apvts_.getRawParameterValue(osc2Table);
+    pOsc2WtPos_    = apvts_.getRawParameterValue(osc2WtPos);
+    pOsc2Semi_     = apvts_.getRawParameterValue(osc2Semi);
+    pOsc2Detune_   = apvts_.getRawParameterValue(osc2Detune);
+    pOsc2Unison_   = apvts_.getRawParameterValue(osc2Unison);
+    pOsc2Width_    = apvts_.getRawParameterValue(osc2Width);
+    pOsc2Level_    = apvts_.getRawParameterValue(osc2Level);
+    pOsc3Mode_     = apvts_.getRawParameterValue(osc3Mode);
+    pOsc3Table_    = apvts_.getRawParameterValue(osc3Table);
+    pOsc3WtPos_    = apvts_.getRawParameterValue(osc3WtPos);
+    pOsc3Semi_     = apvts_.getRawParameterValue(osc3Semi);
+    pOsc3Detune_   = apvts_.getRawParameterValue(osc3Detune);
+    pOsc3Unison_   = apvts_.getRawParameterValue(osc3Unison);
+    pOsc3Width_    = apvts_.getRawParameterValue(osc3Width);
+    pOsc3Level_    = apvts_.getRawParameterValue(osc3Level);
+    pNoiseType_    = apvts_.getRawParameterValue(noiseType);
+    pNoiseLevel_   = apvts_.getRawParameterValue(noiseLevel);
+    pNoiseTone_    = apvts_.getRawParameterValue(noiseTone);
+    pEnv3Attack_   = apvts_.getRawParameterValue(env3Attack);
+    pEnv3Decay_    = apvts_.getRawParameterValue(env3Decay);
+    pEnv3Sustain_  = apvts_.getRawParameterValue(env3Sustain);
+    pEnv3Release_  = apvts_.getRawParameterValue(env3Release);
+    pLfo1Sync_     = apvts_.getRawParameterValue(lfo1Sync);
+    pLfo2Shape_    = apvts_.getRawParameterValue(lfo2Shape);
+    pLfo2Rate_     = apvts_.getRawParameterValue(lfo2Rate);
+    pLfo2Sync_     = apvts_.getRawParameterValue(lfo2Sync);
+    pRandLock_     = apvts_.getRawParameterValue(randLock);
+
+    pFxDistOn_     = apvts_.getRawParameterValue(fxDistOn);
+    pFxDistType_   = apvts_.getRawParameterValue(fxDistType);
+    pFxDistDrive_  = apvts_.getRawParameterValue(fxDistDrive);
+    pFxDistTone_   = apvts_.getRawParameterValue(fxDistTone);
+    pFxDistMix_    = apvts_.getRawParameterValue(fxDistMix);
+    pFxChorusOn_   = apvts_.getRawParameterValue(fxChorusOn);
+    pFxChorusRate_ = apvts_.getRawParameterValue(fxChorusRate);
+    pFxChorusDepth_= apvts_.getRawParameterValue(fxChorusDepth);
+    pFxChorusMix_  = apvts_.getRawParameterValue(fxChorusMix);
+    pFxPhaserOn_   = apvts_.getRawParameterValue(fxPhaserOn);
+    pFxPhaserRate_ = apvts_.getRawParameterValue(fxPhaserRate);
+    pFxPhaserDepth_= apvts_.getRawParameterValue(fxPhaserDepth);
+    pFxPhaserFb_   = apvts_.getRawParameterValue(fxPhaserFb);
+    pFxPhaserMix_  = apvts_.getRawParameterValue(fxPhaserMix);
+    pFxDelayOn_    = apvts_.getRawParameterValue(fxDelayOn);
+    pFxDelaySync_  = apvts_.getRawParameterValue(fxDelaySync);
+    pFxDelayTime_  = apvts_.getRawParameterValue(fxDelayTime);
+    pFxDelayFb_    = apvts_.getRawParameterValue(fxDelayFb);
+    pFxDelayTone_  = apvts_.getRawParameterValue(fxDelayTone);
+    pFxDelayMix_   = apvts_.getRawParameterValue(fxDelayMix);
+    pFxReverbOn_   = apvts_.getRawParameterValue(fxReverbOn);
+    pFxReverbSize_ = apvts_.getRawParameterValue(fxReverbSize);
+    pFxReverbDamp_ = apvts_.getRawParameterValue(fxReverbDamp);
+    pFxReverbMix_  = apvts_.getRawParameterValue(fxReverbMix);
+    pFxEqOn_       = apvts_.getRawParameterValue(fxEqOn);
+    pFxEqLow_      = apvts_.getRawParameterValue(fxEqLow);
+    pFxEqMid_      = apvts_.getRawParameterValue(fxEqMid);
+    pFxEqHigh_     = apvts_.getRawParameterValue(fxEqHigh);
+    pFxCompOn_     = apvts_.getRawParameterValue(fxCompOn);
+    pFxCompThresh_ = apvts_.getRawParameterValue(fxCompThresh);
+    pFxCompRatio_  = apvts_.getRawParameterValue(fxCompRatio);
+    pFxCompMakeup_ = apvts_.getRawParameterValue(fxCompMakeup);
+    pFxCompMix_    = apvts_.getRawParameterValue(fxCompMix);
+    pTuningMode_   = apvts_.getRawParameterValue(tuningMode);
+
     // Seed counter varied cleanly per instance using clock + pointer address (never shared mutable global)
     const auto nowNs = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
     seedCounter_.store(nowNs ^ reinterpret_cast<uintptr_t>(this) ^ 0x501E300012345678ULL, std::memory_order_relaxed);
@@ -136,6 +203,85 @@ solen::EngineParams XoxicoaSolenProcessor::readParams() const noexcept
     for (int i = 0; i < 4; ++i)
         p.macros[static_cast<size_t>(i)] = pMacros_[static_cast<size_t>(i)]->load(std::memory_order_relaxed);
 
+    // Stage 4
+    p.osc1Mode        = static_cast<int>(pOsc1Mode_->load(std::memory_order_relaxed));
+    p.osc1Semi        = static_cast<int>(pOsc1Semi_->load(std::memory_order_relaxed));
+    p.osc2Mode        = static_cast<int>(pOsc2Mode_->load(std::memory_order_relaxed));
+    p.osc2Table       = static_cast<int>(pOsc2Table_->load(std::memory_order_relaxed));
+    p.osc2WtPos       = pOsc2WtPos_->load(std::memory_order_relaxed);
+    p.osc2Semi        = static_cast<int>(pOsc2Semi_->load(std::memory_order_relaxed));
+    p.osc2DetuneCents = pOsc2Detune_->load(std::memory_order_relaxed);
+    p.osc2Unison      = static_cast<int>(pOsc2Unison_->load(std::memory_order_relaxed));
+    p.osc2Width       = pOsc2Width_->load(std::memory_order_relaxed);
+    p.osc2Level       = pOsc2Level_->load(std::memory_order_relaxed);
+
+    p.osc3Mode        = static_cast<int>(pOsc3Mode_->load(std::memory_order_relaxed));
+    p.osc3Table       = static_cast<int>(pOsc3Table_->load(std::memory_order_relaxed));
+    p.osc3WtPos       = pOsc3WtPos_->load(std::memory_order_relaxed);
+    p.osc3Semi        = static_cast<int>(pOsc3Semi_->load(std::memory_order_relaxed));
+    p.osc3DetuneCents = pOsc3Detune_->load(std::memory_order_relaxed);
+    p.osc3Unison      = static_cast<int>(pOsc3Unison_->load(std::memory_order_relaxed));
+    p.osc3Width       = pOsc3Width_->load(std::memory_order_relaxed);
+    p.osc3Level       = pOsc3Level_->load(std::memory_order_relaxed);
+
+    p.noiseType       = static_cast<int>(pNoiseType_->load(std::memory_order_relaxed));
+    p.noiseLevel      = pNoiseLevel_->load(std::memory_order_relaxed);
+    p.noiseTone       = pNoiseTone_->load(std::memory_order_relaxed);
+
+    p.env3AttackMs    = pEnv3Attack_->load(std::memory_order_relaxed);
+    p.env3DecayMs     = pEnv3Decay_->load(std::memory_order_relaxed);
+    p.env3Sustain     = pEnv3Sustain_->load(std::memory_order_relaxed);
+    p.env3ReleaseMs   = pEnv3Release_->load(std::memory_order_relaxed);
+
+    p.lfo1Sync        = static_cast<int>(pLfo1Sync_->load(std::memory_order_relaxed));
+    p.lfo2Shape       = static_cast<int>(pLfo2Shape_->load(std::memory_order_relaxed));
+    p.lfo2RateHz      = pLfo2Rate_->load(std::memory_order_relaxed);
+    p.lfo2Sync        = static_cast<int>(pLfo2Sync_->load(std::memory_order_relaxed));
+    p.randLock        = (pRandLock_->load(std::memory_order_relaxed) >= 0.5f);
+
+    p.fx.distOn       = (pFxDistOn_->load(std::memory_order_relaxed) >= 0.5f);
+    p.fx.distType     = static_cast<int>(pFxDistType_->load(std::memory_order_relaxed));
+    p.fx.distDrive    = pFxDistDrive_->load(std::memory_order_relaxed);
+    p.fx.distTone     = pFxDistTone_->load(std::memory_order_relaxed);
+    p.fx.distMix      = pFxDistMix_->load(std::memory_order_relaxed);
+
+    p.fx.chorusOn     = (pFxChorusOn_->load(std::memory_order_relaxed) >= 0.5f);
+    p.fx.chorusRateHz = pFxChorusRate_->load(std::memory_order_relaxed);
+    p.fx.chorusDepth  = pFxChorusDepth_->load(std::memory_order_relaxed);
+    p.fx.chorusMix    = pFxChorusMix_->load(std::memory_order_relaxed);
+
+    p.fx.phaserOn       = (pFxPhaserOn_->load(std::memory_order_relaxed) >= 0.5f);
+    p.fx.phaserRateHz   = pFxPhaserRate_->load(std::memory_order_relaxed);
+    p.fx.phaserDepth    = pFxPhaserDepth_->load(std::memory_order_relaxed);
+    p.fx.phaserFeedback = pFxPhaserFb_->load(std::memory_order_relaxed);
+    p.fx.phaserMix      = pFxPhaserMix_->load(std::memory_order_relaxed);
+
+    p.fx.delayOn       = (pFxDelayOn_->load(std::memory_order_relaxed) >= 0.5f);
+    p.fx.delaySync     = static_cast<int>(pFxDelaySync_->load(std::memory_order_relaxed));
+    p.fx.delayTimeMs   = pFxDelayTime_->load(std::memory_order_relaxed);
+    p.fx.delayFeedback = pFxDelayFb_->load(std::memory_order_relaxed);
+    p.fx.delayTone     = pFxDelayTone_->load(std::memory_order_relaxed);
+    p.fx.delayMix      = pFxDelayMix_->load(std::memory_order_relaxed);
+
+    p.fx.reverbOn     = (pFxReverbOn_->load(std::memory_order_relaxed) >= 0.5f);
+    p.fx.reverbSize   = pFxReverbSize_->load(std::memory_order_relaxed);
+    p.fx.reverbDamp   = pFxReverbDamp_->load(std::memory_order_relaxed);
+    p.fx.reverbMix    = pFxReverbMix_->load(std::memory_order_relaxed);
+
+    p.fx.eqOn         = (pFxEqOn_->load(std::memory_order_relaxed) >= 0.5f);
+    p.fx.eqLowDb      = pFxEqLow_->load(std::memory_order_relaxed);
+    p.fx.eqMidDb      = pFxEqMid_->load(std::memory_order_relaxed);
+    p.fx.eqHighDb     = pFxEqHigh_->load(std::memory_order_relaxed);
+
+    p.fx.compOn       = (pFxCompOn_->load(std::memory_order_relaxed) >= 0.5f);
+    p.fx.compThreshDb = pFxCompThresh_->load(std::memory_order_relaxed);
+    p.fx.compRatio    = pFxCompRatio_->load(std::memory_order_relaxed);
+    p.fx.compMakeupDb = pFxCompMakeup_->load(std::memory_order_relaxed);
+    p.fx.compMix      = pFxCompMix_->load(std::memory_order_relaxed);
+
+    p.tuningMode      = static_cast<int>(pTuningMode_->load(std::memory_order_relaxed));
+    p.hostBpm         = lastHostBpm_.load(std::memory_order_relaxed);
+
     return p;
 }
 
@@ -143,6 +289,14 @@ void XoxicoaSolenProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
 {
     juce::ScopedNoDenormals noDenormals;
     audioInBlock_.fetch_add(1, std::memory_order_acquire);
+    if (auto* ph = getPlayHead()) {
+        if (auto pos = ph->getPosition()) {
+            if (auto bpmOpt = pos->getBpm()) {
+                if (*bpmOpt >= 20.0 && *bpmOpt <= 300.0)
+                    lastHostBpm_.store(*bpmOpt, std::memory_order_relaxed);
+            }
+        }
+    }
     const auto* rpd = activePatchData_.load(std::memory_order_acquire);
     engine_.processBlock(buffer, midiMessages, readParams(), rpd);
     audioInBlock_.fetch_sub(1, std::memory_order_release);
@@ -187,6 +341,26 @@ void XoxicoaSolenProcessor::publishRuntimePatchData(const solen::ExtraPluginStat
         }
     }
     next->hasMacroRoutes = anyRoute;
+
+    next->numModRoutes = std::min(static_cast<int>(extra.modRoutes.size()), solen::kMaxModRoutes);
+    for (int i = 0; i < next->numModRoutes; ++i)
+        next->modRoutes[static_cast<size_t>(i)] = extra.modRoutes[static_cast<size_t>(i)];
+
+    next->fxOrder = extra.fxOrder;
+    next->randomSeed = extra.randomSeed;
+
+    if (extra.scalaText.isNotEmpty()) {
+        juce::String desc;
+        if (solen::MicrotuningTable::parseScalaText(extra.scalaText, next->customScala, desc))
+            next->hasCustomScala = true;
+    }
+
+    if (!extra.customSample.mono.empty()) {
+        next->customSample.mono = extra.customSample.mono;
+        next->customSample.sampleRate = extra.customSample.sampleRate;
+        next->customSample.rootFreqHz = extra.customSample.rootFreqHz;
+        next->customSample.valid = true;
+    }
 
     std::lock_guard<std::mutex> lock(patchDataMutex_);
     auto prev = currentPatchData_;
@@ -245,6 +419,8 @@ solen::PatchRecipe XoxicoaSolenProcessor::captureCurrentRecipe() const
     if (!extra.wavetables.empty())
         rec.customWt = extra.wavetables[0];
     rec.macros = extra.macros;
+    rec.modRoutes = extra.modRoutes;
+    rec.fxOrder = extra.fxOrder;
     rec.name = extra.patchName;
     rec.type = static_cast<solen::SoundType>(std::clamp(extra.patchType, 0, solen::kNumSoundTypes - 1));
     rec.mood = static_cast<solen::SoundMood>(std::clamp(extra.patchMood, 0, solen::kNumSoundMoods - 1));
@@ -304,6 +480,71 @@ void XoxicoaSolenProcessor::applyEngineParamsToAPVTS(const solen::EngineParams& 
     setPlain(macro2,         p.macros[1]);
     setPlain(macro3,         p.macros[2]);
     setPlain(macro4,         p.macros[3]);
+
+    // Stage 4
+    setPlain(osc1Mode,       static_cast<float>(p.osc1Mode));
+    setPlain(osc1Semi,       static_cast<float>(p.osc1Semi));
+    setPlain(osc2Mode,       static_cast<float>(p.osc2Mode));
+    setPlain(osc2Table,      static_cast<float>(p.osc2Table));
+    setPlain(osc2WtPos,      p.osc2WtPos);
+    setPlain(osc2Semi,       static_cast<float>(p.osc2Semi));
+    setPlain(osc2Detune,     p.osc2DetuneCents);
+    setPlain(osc2Unison,     static_cast<float>(p.osc2Unison));
+    setPlain(osc2Width,      p.osc2Width);
+    setPlain(osc2Level,      p.osc2Level);
+    setPlain(osc3Mode,       static_cast<float>(p.osc3Mode));
+    setPlain(osc3Table,      static_cast<float>(p.osc3Table));
+    setPlain(osc3WtPos,      p.osc3WtPos);
+    setPlain(osc3Semi,       static_cast<float>(p.osc3Semi));
+    setPlain(osc3Detune,     p.osc3DetuneCents);
+    setPlain(osc3Unison,     static_cast<float>(p.osc3Unison));
+    setPlain(osc3Width,      p.osc3Width);
+    setPlain(osc3Level,      p.osc3Level);
+    setPlain(noiseType,      static_cast<float>(p.noiseType));
+    setPlain(noiseLevel,     p.noiseLevel);
+    setPlain(noiseTone,      p.noiseTone);
+    setPlain(env3Attack,     p.env3AttackMs);
+    setPlain(env3Decay,      p.env3DecayMs);
+    setPlain(env3Sustain,    p.env3Sustain);
+    setPlain(env3Release,    p.env3ReleaseMs);
+    setPlain(lfo1Sync,       static_cast<float>(p.lfo1Sync));
+    setPlain(lfo2Shape,      static_cast<float>(p.lfo2Shape));
+    setPlain(lfo2Rate,       p.lfo2RateHz);
+    setPlain(lfo2Sync,       static_cast<float>(p.lfo2Sync));
+
+    setPlain(fxDistOn,       p.fx.distOn ? 1.0f : 0.0f);
+    setPlain(fxDistType,     static_cast<float>(p.fx.distType));
+    setPlain(fxDistDrive,    p.fx.distDrive);
+    setPlain(fxDistTone,     p.fx.distTone);
+    setPlain(fxDistMix,      p.fx.distMix);
+    setPlain(fxChorusOn,     p.fx.chorusOn ? 1.0f : 0.0f);
+    setPlain(fxChorusRate,   p.fx.chorusRateHz);
+    setPlain(fxChorusDepth,  p.fx.chorusDepth);
+    setPlain(fxChorusMix,    p.fx.chorusMix);
+    setPlain(fxPhaserOn,     p.fx.phaserOn ? 1.0f : 0.0f);
+    setPlain(fxPhaserRate,   p.fx.phaserRateHz);
+    setPlain(fxPhaserDepth,  p.fx.phaserDepth);
+    setPlain(fxPhaserFb,     p.fx.phaserFeedback);
+    setPlain(fxPhaserMix,    p.fx.phaserMix);
+    setPlain(fxDelayOn,      p.fx.delayOn ? 1.0f : 0.0f);
+    setPlain(fxDelaySync,    static_cast<float>(p.fx.delaySync));
+    setPlain(fxDelayTime,    p.fx.delayTimeMs);
+    setPlain(fxDelayFb,      p.fx.delayFeedback);
+    setPlain(fxDelayTone,    p.fx.delayTone);
+    setPlain(fxDelayMix,     p.fx.delayMix);
+    setPlain(fxReverbOn,     p.fx.reverbOn ? 1.0f : 0.0f);
+    setPlain(fxReverbSize,   p.fx.reverbSize);
+    setPlain(fxReverbDamp,   p.fx.reverbDamp);
+    setPlain(fxReverbMix,    p.fx.reverbMix);
+    setPlain(fxEqOn,         p.fx.eqOn ? 1.0f : 0.0f);
+    setPlain(fxEqLow,        p.fx.eqLowDb);
+    setPlain(fxEqMid,        p.fx.eqMidDb);
+    setPlain(fxEqHigh,       p.fx.eqHighDb);
+    setPlain(fxCompOn,       p.fx.compOn ? 1.0f : 0.0f);
+    setPlain(fxCompThresh,   p.fx.compThreshDb);
+    setPlain(fxCompRatio,    p.fx.compRatio);
+    setPlain(fxCompMakeup,   p.fx.compMakeupDb);
+    setPlain(fxCompMix,      p.fx.compMix);
 }
 
 void XoxicoaSolenProcessor::applyRecipeOnMessageThread(const solen::PatchRecipe& rec, bool pushUndo, bool addToHistory)
@@ -326,6 +567,8 @@ void XoxicoaSolenProcessor::applyRecipeOnMessageThread(const solen::PatchRecipe&
     extra.isGenerated = rec.isGenerated;
     extra.isFavorite = false;
     extra.macros = rec.macros;
+    extra.modRoutes = rec.modRoutes;
+    extra.fxOrder = rec.fxOrder;
     extra.wavetables.clear();
     if (rec.customWt.frameCount > 0 && !rec.customWt.samples.empty())
         extra.wavetables.push_back(rec.customWt);
@@ -737,6 +980,236 @@ void XoxicoaSolenProcessor::setStateInformation(const void* data, int sizeInByte
             }
         }
     }
+}
+
+
+// --- Stage 4 Implementations ---
+
+std::vector<solen::ModRoute> XoxicoaSolenProcessor::getModRoutes() const
+{
+    return getExtraState().modRoutes;
+}
+
+void XoxicoaSolenProcessor::addOrUpdateModRoute(solen::ModSource src, solen::ModDest dst, float depth)
+{
+    if (dst == solen::ModDest::None) return;
+    auto extra = getExtraState();
+    for (auto& rt : extra.modRoutes) {
+        if (rt.source == src && rt.dest == dst) {
+            rt.depth = std::clamp(depth, -1.0f, 1.0f);
+            rt.enabled = true;
+            setExtraState(extra);
+            return;
+        }
+    }
+    if (static_cast<int>(extra.modRoutes.size()) < solen::kMaxModRoutes) {
+        extra.modRoutes.push_back({ src, dst, std::clamp(depth, -1.0f, 1.0f), true });
+        setExtraState(extra);
+    }
+}
+
+void XoxicoaSolenProcessor::setModRouteDepth(int index, float depth)
+{
+    auto extra = getExtraState();
+    if (index < 0 || index >= static_cast<int>(extra.modRoutes.size())) return;
+    extra.modRoutes[static_cast<size_t>(index)].depth = std::clamp(depth, -1.0f, 1.0f);
+    setExtraState(extra);
+}
+
+void XoxicoaSolenProcessor::setModRouteEnabled(int index, bool enabled)
+{
+    auto extra = getExtraState();
+    if (index < 0 || index >= static_cast<int>(extra.modRoutes.size())) return;
+    extra.modRoutes[static_cast<size_t>(index)].enabled = enabled;
+    setExtraState(extra);
+}
+
+void XoxicoaSolenProcessor::removeModRoute(int index)
+{
+    auto extra = getExtraState();
+    if (index < 0 || index >= static_cast<int>(extra.modRoutes.size())) return;
+    extra.modRoutes.erase(extra.modRoutes.begin() + index);
+    setExtraState(extra);
+}
+
+void XoxicoaSolenProcessor::clearModRoutes()
+{
+    auto extra = getExtraState();
+    extra.modRoutes.clear();
+    setExtraState(extra);
+}
+
+std::array<int, solen::kNumEffects> XoxicoaSolenProcessor::getFxOrder() const
+{
+    return getExtraState().fxOrder;
+}
+
+void XoxicoaSolenProcessor::setFxOrder(const std::array<int, solen::kNumEffects>& order)
+{
+    std::array<bool, solen::kNumEffects> seen{};
+    for (int v : order) {
+        if (v < 0 || v >= solen::kNumEffects || seen[static_cast<size_t>(v)]) return;
+        seen[static_cast<size_t>(v)] = true;
+    }
+    auto extra = getExtraState();
+    extra.fxOrder = order;
+    setExtraState(extra);
+}
+
+void XoxicoaSolenProcessor::moveFxSlot(int fromIdx, int toIdx)
+{
+    if (fromIdx < 0 || fromIdx >= solen::kNumEffects || toIdx < 0 || toIdx >= solen::kNumEffects || fromIdx == toIdx)
+        return;
+    auto order = getFxOrder();
+    const int item = order[static_cast<size_t>(fromIdx)];
+    if (fromIdx < toIdx) {
+        for (int i = fromIdx; i < toIdx; ++i)
+            order[static_cast<size_t>(i)] = order[static_cast<size_t>(i + 1)];
+    } else {
+        for (int i = fromIdx; i > toIdx; --i)
+            order[static_cast<size_t>(i)] = order[static_cast<size_t>(i - 1)];
+    }
+    order[static_cast<size_t>(toIdx)] = item;
+    setFxOrder(order);
+}
+
+solen::EmbeddedWavetable XoxicoaSolenProcessor::getEditableWavetable()
+{
+    auto extra = getExtraState();
+    if (!extra.wavetables.empty() && extra.wavetables[0].frameCount >= 1 && extra.wavetables[0].frameSize == solen::WavetableBank::kTableSize)
+        return extra.wavetables[0];
+
+    // Seed an 8-frame wavetable from the currently selected bank table so the user always has a live editable table
+    const int bankIdx = static_cast<int>(pOsc1Table_->load(std::memory_order_relaxed));
+    const int legacyWave = static_cast<int>(pOsc1Wave_->load(std::memory_order_relaxed));
+    solen::EmbeddedWavetable wt;
+    wt.slot = 0;
+    wt.name = "Hand Edited";
+    wt.frameCount = 8;
+    wt.frameSize = solen::WavetableBank::kTableSize;
+    wt.samples.resize(static_cast<size_t>(wt.frameCount * wt.frameSize), 0.0f);
+    const auto& bank = solen::WavetableBank::instance();
+    for (int f = 0; f < wt.frameCount; ++f) {
+        const float pos = static_cast<float>(f) / static_cast<float>(wt.frameCount - 1);
+        for (int i = 0; i < wt.frameSize; ++i) {
+            const double ph = static_cast<double>(i) / static_cast<double>(wt.frameSize);
+            wt.samples[static_cast<size_t>(f * wt.frameSize + i)] = bank.sample(bankIdx, legacyWave, pos, ph, 1.0 / 2048.0);
+        }
+    }
+    return wt;
+}
+
+void XoxicoaSolenProcessor::setEditableWavetable(const solen::EmbeddedWavetable& wt, bool switchOsc1ToCustom)
+{
+    auto extra = getExtraState();
+    if (extra.wavetables.empty())
+        extra.wavetables.push_back(wt);
+    else
+        extra.wavetables[0] = wt;
+
+    engine_.requestPatchSwapFade();
+    setExtraState(extra);
+
+    if (switchOsc1ToCustom) {
+        if (auto* param = apvts_.getParameter(solen::ParamID::osc1WtSource))
+            param->setValueNotifyingHost(param->convertTo0to1(1.0f));
+    }
+}
+
+void XoxicoaSolenProcessor::seedEditableWavetableFromBank(int bankTableIdx)
+{
+    solen::EmbeddedWavetable wt;
+    wt.slot = 0;
+    wt.name = "Edited Bank " + juce::String(bankTableIdx + 1);
+    wt.frameCount = 8;
+    wt.frameSize = solen::WavetableBank::kTableSize;
+    wt.samples.resize(static_cast<size_t>(wt.frameCount * wt.frameSize), 0.0f);
+    const auto& bank = solen::WavetableBank::instance();
+    for (int f = 0; f < wt.frameCount; ++f) {
+        const float pos = static_cast<float>(f) / static_cast<float>(wt.frameCount - 1);
+        for (int i = 0; i < wt.frameSize; ++i) {
+            const double ph = static_cast<double>(i) / static_cast<double>(wt.frameSize);
+            wt.samples[static_cast<size_t>(f * wt.frameSize + i)] = bank.sample(bankTableIdx, 2, pos, ph, 1.0 / 2048.0);
+        }
+    }
+    setEditableWavetable(wt, true);
+}
+
+bool XoxicoaSolenProcessor::loadScalaText(const juce::String& sclText, const juce::String& name)
+{
+    solen::MicrotuningTable testTable;
+    juce::String desc;
+    if (!solen::MicrotuningTable::parseScalaText(sclText, testTable, desc))
+        return false;
+
+    auto extra = getExtraState();
+    extra.scalaText = sclText;
+    extra.scalaName = name.isNotEmpty() ? name : desc;
+    setExtraState(extra);
+
+    if (auto* param = apvts_.getParameter(solen::ParamID::tuningMode))
+        param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(solen::TuningMode::CustomScala)));
+    return true;
+}
+
+bool XoxicoaSolenProcessor::loadScalaFile(const juce::File& file)
+{
+    if (!file.existsAsFile()) return false;
+    return loadScalaText(file.loadFileAsString(), file.getFileNameWithoutExtension());
+}
+
+juce::String XoxicoaSolenProcessor::getScalaName() const
+{
+    return getExtraState().scalaName;
+}
+
+bool XoxicoaSolenProcessor::loadCustomSampleFile(const juce::File& file)
+{
+    if (!file.existsAsFile()) return false;
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
+    if (!reader || reader->lengthInSamples <= 0) return false;
+
+    // Limit custom sample to 4 seconds max to keep DAW project state lean
+    const int maxSamples = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 4.0)));
+    juce::AudioBuffer<float> tmp(static_cast<int>(reader->numChannels), maxSamples);
+    reader->read(&tmp, 0, maxSamples, 0, true, true);
+
+    solen::EmbeddedSample smp;
+    smp.name = file.getFileNameWithoutExtension();
+    smp.sampleRate = reader->sampleRate;
+    smp.rootFreqHz = 261.6255653;
+    smp.mono.resize(static_cast<size_t>(maxSamples), 0.0f);
+
+    float peak = 1.0e-5f;
+    for (int i = 0; i < maxSamples; ++i) {
+        float sum = 0.0f;
+        for (int ch = 0; ch < tmp.getNumChannels(); ++ch)
+            sum += tmp.getSample(ch, i);
+        const float v = sum / static_cast<float>(std::max(1, tmp.getNumChannels()));
+        smp.mono[static_cast<size_t>(i)] = v;
+        peak = std::max(peak, std::abs(v));
+    }
+    const float norm = 0.92f / peak;
+    for (float& x : smp.mono) x *= norm;
+
+    auto extra = getExtraState();
+    extra.customSample = std::move(smp);
+    setExtraState(extra);
+    return true;
+}
+
+juce::String XoxicoaSolenProcessor::getCustomSampleName() const
+{
+    return getExtraState().customSample.name;
+}
+
+void XoxicoaSolenProcessor::rerollRandomSeed()
+{
+    auto extra = getExtraState();
+    extra.randomSeed = nextSeed();
+    setExtraState(extra);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

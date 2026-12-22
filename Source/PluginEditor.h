@@ -1,231 +1,217 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
 #include "ui/SolenLookAndFeel.h"
+#include "ui/WaveEditorComponent.h"
+#include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <memory>
+#include <vector>
 
-class LiveScopeComponent : public juce::Component, private juce::Timer {
-public:
-    explicit LiveScopeComponent(const solen::ScopeBuffer& buf);
-    void paint(juce::Graphics& g) override;
-    void refreshFromScope();
-
-private:
-    void timerCallback() override;
-    const solen::ScopeBuffer& scope_;
-    std::array<float, 512> samples_{};
-};
-
-class WavetableDisplayComponent : public juce::Component, private juce::Timer {
-public:
-    explicit WavetableDisplayComponent(XoxicoaSolenProcessor& proc);
-    void paint(juce::Graphics& g) override;
-    void refreshNow();
-
-private:
-    void timerCallback() override;
-    XoxicoaSolenProcessor& processor_;
-    std::array<float, 256> wave_{};
-    int lastTable_ = -1;
-    int lastWave_ = -1;
-    int lastSrc_ = -1;
-    float lastPos_ = -1.0f;
-    uint64_t lastRev_ = 0;
-};
-
-class FilterDisplayComponent : public juce::Component, private juce::Timer {
-public:
-    explicit FilterDisplayComponent(juce::AudioProcessorValueTreeState& apvts);
-    void paint(juce::Graphics& g) override;
-    void refreshNow();
-
-private:
-    void timerCallback() override;
-    juce::AudioProcessorValueTreeState& apvts_;
-    std::atomic<float>* pType_  = nullptr;
-    std::atomic<float>* pSplit_ = nullptr;
-    std::atomic<float>* pCut_   = nullptr;
-    std::atomic<float>* pReso_  = nullptr;
-    std::atomic<float>* pDrive_ = nullptr;
-    int type_ = 4;
-    int split_ = 0;
-    float cutoff_ = 4200.0f;
-    float reso_ = 0.15f;
-    float drive_ = 0.25f;
-};
-
-class KnobCell : public juce::Component {
-public:
-    KnobCell(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, const juce::String& title);
-    void setTitle(const juce::String& newTitle);
-    void resized() override;
-
-private:
-    juce::Label title_;
-    juce::Slider slider_;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment_;
-};
-
-class LocalKnobCell : public juce::Component {
-public:
-    LocalKnobCell(const juce::String& title, float initialVal, std::function<void(float)> onChange);
-    void setValue(float v, juce::NotificationType n = juce::dontSendNotification);
-    float getValue() const noexcept { return static_cast<float>(slider_.getValue()); }
-    void resized() override;
-
-private:
-    juce::Label title_;
-    juce::Slider slider_;
-    std::function<void(float)> onChange_;
-};
-
-class ChoiceCell : public juce::Component {
-public:
-    ChoiceCell(juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, const juce::String& title);
-    void resized() override;
-
-private:
-    juce::Label title_;
-    juce::ComboBox box_;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachment_;
-};
-
-class DragWavPill : public juce::Component {
-public:
-    explicit DragWavPill(XoxicoaSolenProcessor& proc);
-    void paint(juce::Graphics& g) override;
-    void mouseDown(const juce::MouseEvent& e) override;
-    void mouseDrag(const juce::MouseEvent& e) override;
-    void mouseUp(const juce::MouseEvent& e) override;
-
-private:
-    XoxicoaSolenProcessor& processor_;
-    bool dragging_ = false;
-    bool hovered_ = false;
-    void mouseEnter(const juce::MouseEvent&) override { hovered_ = true; repaint(); }
-    void mouseExit(const juce::MouseEvent&) override  { hovered_ = false; repaint(); }
-};
-
-class XoxicoaSolenEditor : public juce::AudioProcessorEditor, private juce::Timer {
+class XoxicoaSolenEditor : public juce::AudioProcessorEditor,
+                           public juce::DragAndDropContainer,
+                           private juce::Timer {
 public:
     explicit XoxicoaSolenEditor(XoxicoaSolenProcessor&);
     ~XoxicoaSolenEditor() override;
 
     void paint(juce::Graphics&) override;
     void resized() override;
+
+    void setActiveTab(int tabIdx);
+    int getActiveTab() const noexcept { return activeTab_; }
     void refreshDisplays();
 
 private:
     void timerCallback() override;
-    void syncFromProcessorState();
-    void pushGenControlsToProcessor();
-    void pushLocksToProcessor();
-    void rebuildHistoryBox();
-    void drawModuleCard(juce::Graphics& g, juce::Rectangle<int> area, const juce::String& heading,
-                        const juce::String& badge = {}) const;
+
+    // Rotary knob with optional DragAndDropTarget support for Modulation Matrix routing + visual mod ring
+    class ModKnob : public juce::Component, public juce::DragAndDropTarget {
+    public:
+        ModKnob(XoxicoaSolenProcessor& proc, const juce::String& label, const char* paramId,
+                solen::ModDest modDest = solen::ModDest::None);
+
+        void setModIndicator(float totalDepth) noexcept;
+        void setLabel(const juce::String& text);
+        void resized() override;
+        void paint(juce::Graphics& g) override;
+
+        bool isInterestedInDragSource(const SourceDetails& details) override;
+        void itemDragEnter(const SourceDetails&) override { dragHover_ = true; repaint(); }
+        void itemDragExit(const SourceDetails&) override { dragHover_ = false; repaint(); }
+        void itemDropped(const SourceDetails& details) override;
+
+        juce::Slider slider;
+
+    private:
+        XoxicoaSolenProcessor& proc_;
+        juce::Label label_;
+        solen::ModDest modDest_ = solen::ModDest::None;
+        float modDepth_ = 0.0f;
+        bool dragHover_ = false;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach_;
+    };
+
+    // Draggable modulation source chip
+    class ModSourceChip : public juce::Component {
+    public:
+        ModSourceChip(solen::ModSource src, const juce::String& label);
+        void paint(juce::Graphics& g) override;
+        void mouseDrag(const juce::MouseEvent& e) override;
+
+    private:
+        solen::ModSource src_;
+        juce::String label_;
+    };
+
+    // Live oscilloscope in top bar
+    class LiveScope : public juce::Component {
+    public:
+        explicit LiveScope(const solen::ScopeBuffer& buf) : scope_(buf) {}
+        void paint(juce::Graphics& g) override;
+    private:
+        const solen::ScopeBuffer& scope_;
+    };
+
+    // Drag-out WAV pill
+    class DragWavButton : public juce::Component {
+    public:
+        explicit DragWavButton(XoxicoaSolenProcessor& proc) : proc_(proc) {}
+        void paint(juce::Graphics& g) override;
+        void mouseDown(const juce::MouseEvent& e) override;
+        void mouseDrag(const juce::MouseEvent& e) override;
+    private:
+        XoxicoaSolenProcessor& proc_;
+        bool dragging_ = false;
+    };
+
+    // Scrollable editable Modulation Matrix list
+    class ModMatrixPanel : public juce::Component {
+    public:
+        explicit ModMatrixPanel(XoxicoaSolenProcessor& proc);
+        void rebuildRows();
+        void resized() override;
+        void paint(juce::Graphics& g) override;
+
+    private:
+        struct RowComp : public juce::Component {
+            RowComp(XoxicoaSolenProcessor& proc, int idx, const solen::ModRoute& rt, std::function<void()> onChange);
+            void resized() override;
+            void paint(juce::Graphics& g) override;
+            juce::ToggleButton enBtn;
+            juce::Label routeLbl;
+            juce::Slider depthSlider;
+            juce::TextButton delBtn{ "X" };
+        };
+
+        XoxicoaSolenProcessor& proc_;
+        juce::ComboBox addSrcBox_, addDstBox_;
+        juce::TextButton addBtn_{ "+ Add Route" };
+        juce::TextButton clearBtn_{ "Clear All" };
+        juce::Viewport viewport_;
+        juce::Component listContainer_;
+        std::vector<std::unique_ptr<RowComp>> rows_;
+    };
+
+    void updateTabVisibility();
+    void syncFromProcessor();
+    void updateModIndicators();
+    void rebuildFxOrderBar();
 
     XoxicoaSolenProcessor& processor_;
     solen::SolenLookAndFeel lnf_;
-    uint64_t seenRevision_ = 0;
-    bool seenGenerating_ = false;
-    std::unique_ptr<juce::FileChooser> saveChooser_;
+    int activeTab_ = 0; // 0=SYNTH, 1=WAVE EDIT, 2=MOD, 3=FX
+    int activeEnvTab_ = 0; // 0=ENV1, 1=ENV2, 2=ENV3
+    uint64_t lastRevision_ = 0;
 
-    // Header actions
-    juce::TextButton undoBtn_{ "UNDO" };
-    juce::TextButton redoBtn_{ "REDO" };
-    juce::TextButton favBtn_{ "FAV" };
-    DragWavPill dragWavPill_;
-    juce::TextButton saveWavBtn_{ "SAVE WAV" };
-    ChoiceCell qualityMode_;
+    // --- Persistent Top Bar ---
+    std::array<juce::TextButton, 4> tabBtns_;
+    juce::ComboBox qualityBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> qualityAttach_;
+    juce::ComboBox tuningBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> tuningAttach_;
+    juce::TextButton loadSclBtn_{ ".scl" };
+    std::unique_ptr<ModKnob> masterKnob_;
+    LiveScope scope_;
 
-    // Generate Hero controls
-    juce::TextButton generateBtn_{ "GENERATE" };
-    juce::TextButton mutateBtn_{ "MUTATE" };
-    juce::TextButton breedBtn_{ "BREED" };
-    juce::TextButton setBBtn_{ "SET B" };
-    juce::TextButton moreLikeBtn_{ "MORE LIKE THIS" };
+    // --- Persistent Generate & Macro Strip ---
+    juce::TextButton genBtn_{ "GENERATE" };
+    juce::ComboBox typeBox_, moodBox_;
+    juce::TextButton mutateBtn_{ "Mutate" }, breedBtn_{ "Breed" }, setBBtn_{ "Set B" }, moreBtn_{ "More" };
+    juce::TextButton undoBtn_{ "Undo" }, redoBtn_{ "Redo" }, favBtn_{ "Fav" };
+    DragWavButton dragWavBtn_;
+    juce::Slider brightSlider_, moveSlider_, compSlider_, weirdSlider_;
+    juce::Label brightLbl_, moveLbl_, compLbl_, weirdLbl_;
+    std::array<std::unique_ptr<ModKnob>, 4> macroKnobs_;
+    juce::Label statusLbl_;
 
-    juce::Label typeLabel_;
-    juce::ComboBox typeBox_;
-    juce::Label moodLabel_;
-    juce::ComboBox moodBox_;
-    LocalKnobCell genBright_;
-    LocalKnobCell genMove_;
-    LocalKnobCell genComplex_;
-    LocalKnobCell genWeird_;
+    // --- Tab 0: SYNTH Page ---
+    juce::Component synthPage_;
+    // Osc 1
+    juce::ComboBox osc1ModeBox_, osc1TableBox_, osc1SrcBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> osc1ModeAtt_, osc1TableAtt_, osc1SrcAtt_;
+    std::unique_ptr<ModKnob> osc1LevelK_, osc1SemiK_, osc1PosK_, osc1DetK_, osc1UniK_, osc1WidthK_;
+    // Osc 2
+    juce::ComboBox osc2ModeBox_, osc2TableBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> osc2ModeAtt_, osc2TableAtt_;
+    juce::TextButton loadWavBtn_{ "Load WAV" };
+    std::unique_ptr<ModKnob> osc2LevelK_, osc2SemiK_, osc2PosK_, osc2DetK_, osc2UniK_, osc2WidthK_;
+    // Osc 3
+    juce::ComboBox osc3ModeBox_, osc3TableBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> osc3ModeAtt_, osc3TableAtt_;
+    std::unique_ptr<ModKnob> osc3LevelK_, osc3SemiK_, osc3PosK_, osc3DetK_, osc3UniK_, osc3WidthK_;
+    // Sub & Noise
+    juce::ComboBox noiseTypeBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> noiseTypeAtt_;
+    std::unique_ptr<ModKnob> subLevelK_, punchAmtK_, punchDecK_, noiseLevelK_, noiseToneK_;
+    // Filter
+    juce::ComboBox fltTypeBox_, fltSplitBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> fltTypeAtt_, fltSplitAtt_;
+    std::unique_ptr<ModKnob> fltCutK_, fltResoK_, fltEnvK_, fltDriveK_;
+    // Envelopes (ENV1 / ENV2 / ENV3 selector)
+    std::array<juce::TextButton, 3> envTabBtns_;
+    std::array<std::unique_ptr<ModKnob>, 4> env1Knobs_, env2Knobs_, env3Knobs_;
+    // Voice
+    juce::ComboBox voiceModeBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voiceModeAtt_;
+    std::unique_ptr<ModKnob> glideK_, bendK_, velSensK_;
 
-    juce::Label historyLabel_;
-    juce::ComboBox historyBox_;
-    std::vector<XoxicoaSolenProcessor::LibraryEntry> historyEntries_;
+    // --- Tab 1: WAVE EDIT Page ---
+    solen::WaveEditorComponent waveEditor_;
 
-    juce::TextButton lockOscBtn_{ "OSC" };
-    juce::TextButton lockFltBtn_{ "FLT" };
-    juce::TextButton lockEnvBtn_{ "ENV" };
-    juce::TextButton lockModBtn_{ "MOD" };
-    juce::TextButton lockPlayBtn_{ "PLAY" };
+    // --- Tab 2: MOD Page ---
+    juce::Component modPage_;
+    std::array<std::unique_ptr<ModSourceChip>, solen::kNumModSources> modChips_;
+    juce::ComboBox lfo1ShapeBox_, lfo1SyncBox_, lfo2ShapeBox_, lfo2SyncBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lfo1ShapeAtt_, lfo1SyncAtt_, lfo2ShapeAtt_, lfo2SyncAtt_;
+    std::unique_ptr<ModKnob> lfo1RateK_, lfo1ToWtK_, lfo1ToCutK_, env2ToWtK_, lfo2RateK_;
+    juce::ToggleButton randLockBtn_{ "Random Lock (Deterministic Export)" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> randLockAtt_;
+    juce::TextButton rerollSeedBtn_{ "New Seed" };
+    std::unique_ptr<ModMatrixPanel> modMatrixPanel_;
 
-    // 4 Named Macros
-    KnobCell macro1_;
-    KnobCell macro2_;
-    KnobCell macro3_;
-    KnobCell macro4_;
+    // --- Tab 3: FX Page ---
+    juce::Component fxPage_;
+    std::array<juce::Label, solen::kNumEffects> fxOrderLabels_;
+    std::array<juce::TextButton, solen::kNumEffects> fxMoveLeftBtns_, fxMoveRightBtns_;
 
-    // Live displays
-    WavetableDisplayComponent wtDisplay_;
-    FilterDisplayComponent fltDisplay_;
-    LiveScopeComponent scope_;
+    juce::ToggleButton fxDistOnBtn_{ "DISTORTION" }, fxChorusOnBtn_{ "CHORUS" }, fxPhaserOnBtn_{ "PHASER" };
+    juce::ToggleButton fxDelayOnBtn_{ "DELAY" }, fxReverbOnBtn_{ "REVERB" }, fxEqOnBtn_{ "3-BAND EQ" }, fxCompOnBtn_{ "COMPRESSOR" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fxDistOnAtt_, fxChorusOnAtt_, fxPhaserOnAtt_,
+        fxDelayOnAtt_, fxReverbOnAtt_, fxEqOnAtt_, fxCompOnAtt_;
 
-    // OSC 1 + SUB
-    ChoiceCell oscWtSource_;
-    ChoiceCell oscTable_;
-    ChoiceCell oscWave_;
-    KnobCell oscWtPos_;
-    KnobCell oscUnison_;
-    KnobCell oscDetune_;
-    KnobCell oscWidth_;
-    KnobCell oscLevel_;
-    KnobCell subLevel_;
+    juce::ComboBox fxDistTypeBox_, fxDelaySyncBox_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> fxDistTypeAtt_, fxDelaySyncAtt_;
 
-    // FILTER
-    ChoiceCell fltType_;
-    ChoiceCell fltSplitMode_;
-    KnobCell fltCutoff_;
-    KnobCell fltReso_;
-    KnobCell fltDrive_;
-    KnobCell fltEnvAmt_;
+    std::unique_ptr<ModKnob> fxDistDriveK_, fxDistToneK_, fxDistMixK_;
+    std::unique_ptr<ModKnob> fxChorusRateK_, fxChorusDepthK_, fxChorusMixK_;
+    std::unique_ptr<ModKnob> fxPhaserRateK_, fxPhaserDepthK_, fxPhaserFbK_, fxPhaserMixK_;
+    std::unique_ptr<ModKnob> fxDelayTimeK_, fxDelayFbK_, fxDelayToneK_, fxDelayMixK_;
+    std::unique_ptr<ModKnob> fxReverbSizeK_, fxReverbDampK_, fxReverbMixK_;
+    std::unique_ptr<ModKnob> fxEqLowK_, fxEqMidK_, fxEqHighK_;
+    std::unique_ptr<ModKnob> fxCompThreshK_, fxCompRatioK_, fxCompMakeupK_, fxCompMixK_;
 
-    // AMP ENV
-    KnobCell env1Attack_;
-    KnobCell env1Decay_;
-    KnobCell env1Sustain_;
-    KnobCell env1Release_;
-
-    // FILTER ENV
-    KnobCell env2Attack_;
-    KnobCell env2Decay_;
-    KnobCell env2Sustain_;
-    KnobCell env2Release_;
-
-    // MOD (LFO & WT)
-    ChoiceCell lfoShape_;
-    KnobCell lfoRate_;
-    KnobCell lfoToWt_;
-    KnobCell lfoToCut_;
-    KnobCell env2ToWt_;
-
-    // 808 PUNCH
-    KnobCell punchAmt_;
-    KnobCell punchDecay_;
-
-    // PLAY & OUT
-    ChoiceCell voiceMode_;
-    KnobCell glideMs_;
-    KnobCell bendRange_;
-    KnobCell velSens_;
-    KnobCell masterGain_;
-
-    juce::Rectangle<int> genCard_, macroCard_, oscCard_, fltCard_, env1Card_, env2Card_, modCard_, punchCard_, playCard_;
+    std::vector<ModKnob*> allModKnobs_;
+    std::unique_ptr<juce::FileChooser> fileChooser_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(XoxicoaSolenEditor)
 };

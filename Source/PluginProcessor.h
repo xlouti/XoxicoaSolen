@@ -96,6 +96,34 @@ public:
 
     solen::EngineParams readParams() const noexcept;
 
+    // --- Stage 4 API: Modulation Matrix, Reorderable FX, Hand Wave Editor, Microtuning, Custom WAV ---
+    std::vector<solen::ModRoute> getModRoutes() const;
+    void addOrUpdateModRoute(solen::ModSource src, solen::ModDest dst, float depth);
+    void setModRouteDepth(int index, float depth);
+    void setModRouteEnabled(int index, bool enabled);
+    void removeModRoute(int index);
+    void clearModRoutes();
+
+    std::array<int, solen::kNumEffects> getFxOrder() const;
+    void setFxOrder(const std::array<int, solen::kNumEffects>& order);
+    void moveFxSlot(int fromIdx, int toIdx);
+
+    // Hand Wave Editor (builds mipmap off audio thread & swaps atomically with 6ms fade)
+    solen::EmbeddedWavetable getEditableWavetable();
+    void setEditableWavetable(const solen::EmbeddedWavetable& wt, bool switchOsc1ToCustom = true);
+    void seedEditableWavetableFromBank(int bankTableIdx);
+
+    // Microtuning (.scl) & Custom Sample (.wav)
+    bool loadScalaText(const juce::String& sclText, const juce::String& name);
+    bool loadScalaFile(const juce::File& file);
+    juce::String getScalaName() const;
+
+    bool loadCustomSampleFile(const juce::File& file);
+    juce::String getCustomSampleName() const;
+
+    void rerollRandomSeed();
+    void resetEngineState() noexcept { engine_.reset(); }
+
 private:
     struct GenJob {
         GenAction action = GenAction::Generate;
@@ -193,6 +221,86 @@ private:
     std::atomic<float>* pLfo1ToCut_ = nullptr;
     std::atomic<float>* pEnv2ToWt_ = nullptr;
     std::array<std::atomic<float>*, 4> pMacros_{};
+
+    // Stage 4 parameter pointers
+    std::atomic<float>* pOsc1Mode_ = nullptr;
+    std::atomic<float>* pOsc1Semi_ = nullptr;
+
+    std::atomic<float>* pOsc2Mode_ = nullptr;
+    std::atomic<float>* pOsc2Table_ = nullptr;
+    std::atomic<float>* pOsc2WtPos_ = nullptr;
+    std::atomic<float>* pOsc2Semi_ = nullptr;
+    std::atomic<float>* pOsc2Detune_ = nullptr;
+    std::atomic<float>* pOsc2Unison_ = nullptr;
+    std::atomic<float>* pOsc2Width_ = nullptr;
+    std::atomic<float>* pOsc2Level_ = nullptr;
+
+    std::atomic<float>* pOsc3Mode_ = nullptr;
+    std::atomic<float>* pOsc3Table_ = nullptr;
+    std::atomic<float>* pOsc3WtPos_ = nullptr;
+    std::atomic<float>* pOsc3Semi_ = nullptr;
+    std::atomic<float>* pOsc3Detune_ = nullptr;
+    std::atomic<float>* pOsc3Unison_ = nullptr;
+    std::atomic<float>* pOsc3Width_ = nullptr;
+    std::atomic<float>* pOsc3Level_ = nullptr;
+
+    std::atomic<float>* pNoiseType_ = nullptr;
+    std::atomic<float>* pNoiseLevel_ = nullptr;
+    std::atomic<float>* pNoiseTone_ = nullptr;
+
+    std::atomic<float>* pEnv3Attack_ = nullptr;
+    std::atomic<float>* pEnv3Decay_ = nullptr;
+    std::atomic<float>* pEnv3Sustain_ = nullptr;
+    std::atomic<float>* pEnv3Release_ = nullptr;
+
+    std::atomic<float>* pLfo1Sync_ = nullptr;
+    std::atomic<float>* pLfo2Shape_ = nullptr;
+    std::atomic<float>* pLfo2Rate_ = nullptr;
+    std::atomic<float>* pLfo2Sync_ = nullptr;
+    std::atomic<float>* pRandLock_ = nullptr;
+
+    std::atomic<float>* pFxDistOn_ = nullptr;
+    std::atomic<float>* pFxDistType_ = nullptr;
+    std::atomic<float>* pFxDistDrive_ = nullptr;
+    std::atomic<float>* pFxDistTone_ = nullptr;
+    std::atomic<float>* pFxDistMix_ = nullptr;
+
+    std::atomic<float>* pFxChorusOn_ = nullptr;
+    std::atomic<float>* pFxChorusRate_ = nullptr;
+    std::atomic<float>* pFxChorusDepth_ = nullptr;
+    std::atomic<float>* pFxChorusMix_ = nullptr;
+
+    std::atomic<float>* pFxPhaserOn_ = nullptr;
+    std::atomic<float>* pFxPhaserRate_ = nullptr;
+    std::atomic<float>* pFxPhaserDepth_ = nullptr;
+    std::atomic<float>* pFxPhaserFb_ = nullptr;
+    std::atomic<float>* pFxPhaserMix_ = nullptr;
+
+    std::atomic<float>* pFxDelayOn_ = nullptr;
+    std::atomic<float>* pFxDelaySync_ = nullptr;
+    std::atomic<float>* pFxDelayTime_ = nullptr;
+    std::atomic<float>* pFxDelayFb_ = nullptr;
+    std::atomic<float>* pFxDelayTone_ = nullptr;
+    std::atomic<float>* pFxDelayMix_ = nullptr;
+
+    std::atomic<float>* pFxReverbOn_ = nullptr;
+    std::atomic<float>* pFxReverbSize_ = nullptr;
+    std::atomic<float>* pFxReverbDamp_ = nullptr;
+    std::atomic<float>* pFxReverbMix_ = nullptr;
+
+    std::atomic<float>* pFxEqOn_ = nullptr;
+    std::atomic<float>* pFxEqLow_ = nullptr;
+    std::atomic<float>* pFxEqMid_ = nullptr;
+    std::atomic<float>* pFxEqHigh_ = nullptr;
+
+    std::atomic<float>* pFxCompOn_ = nullptr;
+    std::atomic<float>* pFxCompThresh_ = nullptr;
+    std::atomic<float>* pFxCompRatio_ = nullptr;
+    std::atomic<float>* pFxCompMakeup_ = nullptr;
+    std::atomic<float>* pFxCompMix_ = nullptr;
+
+    std::atomic<float>* pTuningMode_ = nullptr;
+    std::atomic<double> lastHostBpm_{ 140.0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(XoxicoaSolenProcessor)
 };

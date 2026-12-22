@@ -1,36 +1,35 @@
-# Xoxicoa Solen v0.3.0 (Stage 3 — GENERATE Engine) — Feature List
+# Xoxicoa Solen v0.4.0 (Stage 4 - Full Synth Engine)
 
-## 1. Musical GENERATE Engine (Offline, Rule-Based, Scored)
-- **9 Sound Types** with dedicated musical rules (never blind knob randomization):
-  - **808** (mono/legato, phase-locked sub, punchy pitch drop, Split-Fold Tube Clip / Wavefold, mono-safe lows)
-  - **Bass** (sub + mid growl, snappy filter envelope, tight stereo)
-  - **Lead** (rage/mosh supersaws & folded leads, or smooth pluggnb leads)
-  - **Pad** (lush unison, slow attack/release, formant/harmonic drift)
-  - **Pluck** (fast attack, snappy Env2-to-cutoff & Env2-to-WT bite)
-  - **Keys** (warm harmonic/FM-glass keys, velocity sensitive)
-  - **Bell** (crystalline FM bell harmonics, airy shimmer)
-  - **Texture** (evolving ambient/formant beds with Drift LFO motion)
-  - **FX** (risers, zaps, sweeps, resonant pitch-drop impacts)
-- **6 Moods** tuned for rage/mosh (150–170 BPM) and pluggnb (140–160 BPM): **Rage, Pluggnb, Dark, Bright, Dreamy, Gritty**.
-- **4 Shaping Controls**: **Brightness**, **Movement**, **Complexity**, **Weirdness**.
-- **Original Procedural Wavetable Generator**: synthesizes brand-new 8-frame band-limited wavetables in code (Spectral Sculpt, Crystal FM, Wavefold Grit, Formant Sweep, Virtual Hard-Sync — zero third-party material) and embeds them in DAW project state for bit-exact recall.
+## What's New in v0.4.0
+1. **3 Oscillator Slots (5 Modes Each) + Sub + Noise**
+   - **Osc 1, Osc 2, Osc 3**, each independently switchable across 5 original C++ synthesis modes:
+     - **Wavetable**: Band-limited mipmapped wavetables (8 built-in tables + custom generated/hand-drawn wavetable on Osc 1, up to 7-voice unison on Osc 1 and 5-voice on Osc 2/3, <= -89.0 dBc worst-case aliasing).
+     - **FM**: Anti-aliased 2-operator phase modulation with 8 musical harmonic ratios (0.5x to 7x), Nyquist-tapered FM index, and stereo unison.
+     - **Granular**: Multi-grain overlapping Hann-windowed granulator reading from 6 original built-in procedural instrument samples (or user-loaded WAV) with scan position, grain scatter, and stereo width.
+     - **Sample**: Cubic-interpolated pitch-tracked sampler with 6 copyright-free built-in synthetic instruments (Ceramic Tine, Glass Choir, Analog Brass, Bowed String, Mallet Kalimba, Airy Formant) plus optional custom WAV/AIFF loading saved inside project state.
+     - **Physical Modeling**: Karplus-Strong waveguide resonator with fractional delay pitch tracking, material brightness damping, and stereo body resonance.
+   - **Phase-Locked Mono Sub** (-1 octave sine, Split-Fold sub phase correlation >= 0.99997) + **Noise Generator** (White, Pink, Air, Vinyl with Level & Tone).
 
-## 2. Silent Offline Audio Scorer & Near-Duplicate Rejection
-- Renders every candidate silently off the audio thread across **Low / Mid / High** probe notes before showing anything.
-- Scores and rejects failures: **Silence, Clipping, NaN/Inf, Detuned pitch (autocorrelation/YIN cents error), Harshness (3.5–10.5 kHz), Mud (180–420 Hz), Clicks/Pops, Unbalanced keyboard range, and Mono phase issues on 808/Bass**.
-- **Near-Duplicate Rejection**: computes a 24-dim spectral + temporal audio fingerprint and rejects near-clones against 18 built-in reference presets and recent generation history.
+2. **Hand Wave Editor (WAVE EDIT Tab)**
+   - Freehand mouse-draw single-cycle waveform editor for Osc 1's 8-frame wavetable (2048 samples/frame).
+   - Tools: Frame 1-8 selector & live overview strip, Smooth, Normalize, Invert, Sine/Saw/Square, and Seed from Bank Table.
+   - Rebuilds Osc 1's anti-aliased mipmap off the audio thread with a click-free 6 ms crossfade and persists bit-exact inside DAW project state.
 
-## 3. Sound Design Workflow & Exports
-- **Mutate**: evolves unlocked parameters and morphs the custom wavetable, scoring multiple variants.
-- **Breed Two Sounds** (+ **Set B**): crosses parameters and interpolates wavetable frames between two parents, scoring offspring.
-- **More Like This**: generates close musical siblings around the current sound while rejecting exact clones.
-- **Lockable Sections**: toggle **OSC, FLT, ENV, MOD, PLAY** locks to keep any section untouched across Generate / Mutate / Breed.
-- **Undo / Redo** (50 steps), **History** (last 32 sounds), **Favorites** (star & recall).
-- **4 Named Macros per Sound** (e.g. *Bite, Morph, Wide, Motion* or *Punch, Grit, Sub Body, Tail*): dynamically named per type, every macro audibly modulates real engine targets.
-- **Internal Stage 3 Modulation** (visible & editable): **LFO 1** (*Sine, Triangle, Saw, Drift* + *Rate*, *LFO->WT*, *LFO->Cut*) and **Env2->WT**.
-- **Drag-Out WAV & Save WAV**: drag the **DRAG WAV** pill straight into FL Studio Playlist/Channel Rack (48 kHz / 24-bit WAV), or use **SAVE WAV** as a file-dialog fallback.
+3. **Full Drag-and-Drop Modulation Matrix (MOD Tab)**
+   - **11 Sources**: Amp Env (Env 1), Filter Env (Env 2), Mod Env (Env 3), LFO 1, LFO 2 (both Hz + tempo-synced divisions 1/16 to 2/1), 4 Named Macros, Velocity, and Controlled Randomness.
+   - **Random Lock**: Deterministic seed mode so offline DAW exports match live playback bit-for-bit (0.000000 RMS diff).
+   - Drag source chips directly onto SYNTH/FX knobs (with visual terracotta modulation rings) or edit bipolar depth (-100%..+100%), enable/bypass, and remove routes in the Modulation Matrix list.
 
-## 4. Compatibility, Safety & UI
-- **100% Backward Compatible**: all v0.1.0 and v0.2.0 parameter IDs/ranges preserved; saved sounds from v0.1.0 and v0.2.0 load cleanly.
-- **Real-Time Safe**: zero allocation, locks, or rendering on the audio thread; click-free parameter & patch swaps; instant worker cancellation (< 85 ms) if closed mid-generation; independent multi-instance support.
-- **UI**: Solen bone cream / charcoal / terracotta identity, big terracotta **GENERATE** button, **1040 × 720** default (resizable 880×620 to 1440×980) to fit MacBook Air screens without clipping.
+4. **Reorderable 7-Effect Stereo Rack (FX Tab)**
+   - **Distortion** (Tube / Hard Clip / Fold), **Chorus**, **Phaser** (4-stage stereo allpass), **Delay** (free ms or tempo-synced ping-pong), **Reverb** (stereo tank with Size & Damp), **3-Band EQ** (Low Shelf, Mid Peak, High Shelf), and **Compressor** (Threshold, Ratio, Makeup, Mix).
+   - Reorder signal flow live via < / > controls in the FX Chain bar.
+
+5. **Microtuning**
+   - Built-in scales: **12-TET**, **Just Intonation (5-limit)**, **Werckmeister III**, **24-TET (Quarter-Tone)**, plus **Custom .scl Scala file** loading persisted in project state.
+
+6. **Generate Engine Integration (Stage 4)**
+   - Generate now tastefully utilizes Osc 2 (FM/Granular/Sample/PhysModel layers), Noise, Mod Matrix routes, and FX per sound type while keeping 808 subs mono-safe and fast.
+   - Tuned 808 near-duplicate diversity: near-dup rejection dropped from 93% (v0.3.0) to 35.6% (64.4% candidate pass, 50/50 batch success).
+
+7. **Tabbed Ceramic UI (1040 x 730 default, resizable 920 x 650 to 1600 x 1100)**
+   - Fits comfortably inside ~800 px MacBook Air usable height with persistent Top Bar, Generate/Macro strip, and 4 clean tabs (SYNTH, WAVE EDIT, MOD, FX).

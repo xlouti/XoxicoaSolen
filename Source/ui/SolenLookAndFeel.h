@@ -34,6 +34,10 @@ public:
         setColour(juce::PopupMenu::highlightedBackgroundColourId, Palette::terracotta);
         setColour(juce::PopupMenu::highlightedTextColourId, Palette::bgCream);
         setColour(juce::Slider::textBoxTextColourId, Palette::inkDark);
+        setColour(juce::Label::textColourId, Palette::inkDark);
+        setColour(juce::Slider::trackColourId, Palette::terracotta);
+        setColour(juce::Slider::backgroundColourId, Palette::trackBg);
+        setColour(juce::Slider::thumbColourId, Palette::inkDark);
         setColour(juce::Slider::textBoxBackgroundColourId, Palette::bgCream);
         setColour(juce::Slider::textBoxOutlineColourId, Palette::panelBorder.withAlpha(0.75f));
         setColour(juce::TextEditor::textColourId, Palette::inkDark);

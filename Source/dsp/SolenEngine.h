@@ -3,6 +3,10 @@
 #include "State.h"
 #include "WavetableBank.h"
 #include "SolenFilters.h"
+#include "Microtuning.h"
+#include "ModMatrix.h"
+#include "OscillatorModes.h"
+#include "EffectsRack.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <array>
@@ -12,11 +16,20 @@
 
 namespace solen {
 
-// Immutable audio-thread-safe snapshot published atomically when a generated patch or custom wavetable is loaded.
+// Immutable audio-thread-safe snapshot published atomically when patch/wavetable/mod/fx/tuning changes.
 struct RuntimePatchData {
     CustomWavetable customWt;
+    CustomSample customSample;
     std::array<MacroDefinition, 4> macros{};
     bool hasMacroRoutes = false;
+
+    // Stage 4 lock-free runtime data
+    std::array<ModRoute, kMaxModRoutes> modRoutes{};
+    int numModRoutes = 0;
+    std::array<int, kNumEffects> fxOrder = { 0, 1, 2, 3, 4, 5, 6 };
+    MicrotuningTable customScala = MicrotuningTable::makePreset(TuningMode::Equal12);
+    bool hasCustomScala = false;
+    uint64_t randomSeed = 0x501E4000C0FFEE11ULL;
 };
 
 struct EngineParams {
@@ -69,6 +82,49 @@ struct EngineParams {
     float lfo1ToCut = 0.0f;
     float env2ToWt = 0.0f;
     std::array<float, 4> macros = { 0.5f, 0.5f, 0.5f, 0.5f };
+
+    // Stage 4: 3 Oscillator Slots + Noise
+    int osc1Mode = 0;
+    int osc1Semi = 0;
+
+    int osc2Mode = 0;
+    int osc2Table = 1;
+    float osc2WtPos = 0.25f;
+    int osc2Semi = 0;
+    float osc2DetuneCents = 8.0f;
+    int osc2Unison = 1;
+    float osc2Width = 0.80f;
+    float osc2Level = 0.0f;
+
+    int osc3Mode = 0;
+    int osc3Table = 4;
+    float osc3WtPos = 0.50f;
+    int osc3Semi = 12;
+    float osc3DetuneCents = 6.0f;
+    int osc3Unison = 1;
+    float osc3Width = 0.80f;
+    float osc3Level = 0.0f;
+
+    int noiseType = 0;
+    float noiseLevel = 0.0f;
+    float noiseTone = 0.75f;
+
+    // Stage 4: Mod Env 3, LFO 2, Sync, Random Lock
+    float env3AttackMs = 10.0f;
+    float env3DecayMs = 350.0f;
+    float env3Sustain = 0.0f;
+    float env3ReleaseMs = 250.0f;
+
+    int lfo1Sync = 0;
+    int lfo2Shape = 1;
+    float lfo2RateHz = 0.8f;
+    int lfo2Sync = 0;
+    bool randLock = false;
+
+    // Stage 4: Effects Rack & Microtuning
+    FxParams fx;
+    int tuningMode = 0;
+    double hostBpm = 140.0;
 };
 
 // Lock-free single-producer / single-consumer ring buffer for the live UI oscilloscope.
@@ -114,10 +170,7 @@ public:
         value_ = 0.0f;
     }
 
-    void noteOn() noexcept
-    {
-        stage_ = Stage::Attack;
-    }
+    void noteOn() noexcept { stage_ = Stage::Attack; }
 
     void noteOff() noexcept
     {
@@ -158,16 +211,14 @@ public:
                 return value_;
             }
 
-            case Stage::Sustain: {
-                const float coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, static_cast<float>(sr * 0.005)));
-                value_ += (sus - value_) * coeff;
+            case Stage::Sustain:
+                value_ = sus;
                 return value_;
-            }
 
             case Stage::Release: {
                 const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(5.0f, releaseMs)));
-                const float coeff = 1.0f - std::exp(-6.9f / samples);
-                value_ -= value_ * coeff;
+                const float coeff = 1.0f - std::exp(-6.0f / samples);
+                value_ += (0.0f - value_) * coeff;
                 if (value_ < 1.0e-5f) {
                     value_ = 0.0f;
                     stage_ = Stage::Idle;
@@ -183,67 +234,73 @@ private:
     float value_ = 0.0f;
 };
 
-// Fast exponential pitch-drop envelope for 808 Punch and transient pluck snap.
-class PitchPunchEnv {
+// Fast exponential pitch punch envelope for 808 knock & transient snap.
+class PunchEnv {
 public:
-    void reset() noexcept { value_ = 0.0f; active_ = false; }
-    void trigger() noexcept { value_ = 1.0f; active_ = true; }
+    void reset() noexcept { value_ = 0.0f; }
+    void trigger() noexcept { value_ = 1.0f; }
 
     float process(double sr, float decayMs) noexcept
     {
-        if (!active_) return 0.0f;
-        const float out = value_;
-        const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(5.0f, decayMs)));
-        const float coeff = std::exp(-5.5f / samples);
-        value_ *= coeff;
-        if (value_ < 1.0e-4f) {
+        if (value_ < 1.0e-5f) {
             value_ = 0.0f;
-            active_ = false;
+            return 0.0f;
         }
+        const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(4.0f, decayMs)));
+        const float mult = std::exp(-5.5f / samples);
+        const float out = value_;
+        value_ *= mult;
         return out;
     }
 
 private:
     float value_ = 0.0f;
-    bool active_ = false;
 };
 
-// Deterministic smooth LFO (Sine, Triangle, Saw, Drift) for WT Pos and Filter Cutoff movement.
-class SmoothLfo {
+// Lightweight per-voice LFO (Sine, Triangle, Saw, Smooth Drift).
+class VoiceLfo {
 public:
-    void reset() noexcept { phase_ = 0.0; }
+    void reset(uint32_t seed = 0x501E3A11u) noexcept
+    {
+        phase_ = 0.0;
+        driftTarget_ = 0.0f;
+        driftCurrent_ = 0.0f;
+        rng_ = (seed != 0u) ? seed : 0x501E3A11u;
+    }
 
     float process(double sr, float rateHz, int shape) noexcept
     {
-        constexpr double kTwoPi = 6.28318530717958647692;
-        const double inc = std::clamp(static_cast<double>(rateHz), 0.01, 40.0) / sr;
-        const double p = phase_;
+        const double inc = std::clamp(static_cast<double>(rateHz), 0.02, 40.0) / sr;
         phase_ += inc;
-        if (phase_ >= 1.0) phase_ -= std::floor(phase_);
+        bool wrapped = false;
+        if (phase_ >= 1.0) {
+            phase_ -= std::floor(phase_);
+            wrapped = true;
+        }
 
+        const float p = static_cast<float>(phase_);
         switch (shape) {
-            case 0: // Sine
-                return static_cast<float>(std::sin(kTwoPi * p));
-            case 1: { // Triangle
-                const double t = p * 4.0;
-                if (t < 1.0) return static_cast<float>(t);
-                if (t < 3.0) return static_cast<float>(2.0 - t);
-                return static_cast<float>(t - 4.0);
-            }
-            case 2: // Softened Saw (downward ramp)
-                return static_cast<float>(1.0 - 2.0 * p);
-            case 3: // Drift (smooth quasi-organic multi-harmonic motion)
+            case 0: return std::sin(p * 6.283185307f);
+            case 1: return 1.0f - 4.0f * std::abs(p - 0.5f);
+            case 2: return 2.0f * p - 1.0f;
+            case 3:
             default: {
-                const double a = std::sin(kTwoPi * p);
-                const double b = std::sin(kTwoPi * (p * 1.6180339 + 0.17));
-                const double c = std::sin(kTwoPi * (p * 0.471 + 0.53));
-                return static_cast<float>(0.50 * a + 0.30 * b + 0.20 * c);
+                if (wrapped) {
+                    rng_ = rng_ * 1664525u + 1013904223u;
+                    driftTarget_ = (static_cast<float>((rng_ >> 8) & 0xFFFFu) / 32768.0f) - 1.0f;
+                }
+                const float smooth = std::clamp(static_cast<float>(inc * 8.0), 0.0005f, 0.25f);
+                driftCurrent_ += (driftTarget_ - driftCurrent_) * smooth;
+                return driftCurrent_;
             }
         }
     }
 
 private:
     double phase_ = 0.0;
+    float driftTarget_ = 0.0f;
+    float driftCurrent_ = 0.0f;
+    uint32_t rng_ = 0x501E3A11u;
 };
 
 class SolenVoice {
@@ -256,26 +313,37 @@ public:
         held_ = false;
         sustained_ = false;
         midiNote_ = -1;
-        velocity_ = 0.0f;
+        velocity_ = 1.0f;
         age_ = 0;
-        phases_.fill(0.0);
-        phaseSub_ = 0.0;
         currentPitchNote_ = 60.0;
         targetPitchNote_ = 60.0;
-        stealFadeSamples_ = 0;
-        stealLastL_ = stealLastR_ = 0.0f;
+        phases_.fill(0.0);
+        phaseSub_ = 0.0;
         sideLpState_ = 0.0f;
         ampEnv_.reset();
         fltEnv_.reset();
+        modEnv_.reset();
         punchEnv_.reset();
-        lfo_.reset();
+        lfo1_.reset();
+        lfo2_.reset();
+        osc1ModeDsp_.reset();
+        osc2Dsp_.reset();
+        osc3Dsp_.reset();
+        noiseGen_.reset();
         filterL_.reset();
         filterR_.reset();
+        stealFadeSamples_ = 0;
+        stealFadeTotal_ = 1;
+        lastL_ = lastR_ = 0.0f;
+        voiceRandVal_ = 0.0f;
+        voiceRng_ = 0x12345678u;
     }
 
-    void startNote(int midiNote, float velocity, uint64_t age, bool legato, bool doGlide, double startPitchNote, double sr) noexcept
+    void startNote(int midiNote, float velocity, uint64_t age, bool legato,
+                   bool doGlide, double startPitchNote, double sr,
+                   uint32_t voiceSeed, const EngineParams& p) noexcept
     {
-        const bool wasActive = active_ && ampEnv_.isActive();
+        const bool wasActive = active_;
         if (wasActive && !legato) {
             stealFadeTotal_ = std::max(1, static_cast<int>(sr * 0.003));
             stealFadeSamples_ = stealFadeTotal_;
@@ -288,11 +356,7 @@ public:
         sustained_ = false;
         targetPitchNote_ = static_cast<double>(midiNote);
 
-        if (doGlide) {
-            currentPitchNote_ = startPitchNote;
-        } else {
-            currentPitchNote_ = targetPitchNote_;
-        }
+        currentPitchNote_ = doGlide ? startPitchNote : targetPitchNote_;
 
         if (!legato || !wasActive) {
             static constexpr std::array<double, kMaxUnison> kUnisonPhases = {
@@ -305,8 +369,26 @@ public:
             filterR_.reset();
             ampEnv_.noteOn();
             fltEnv_.noteOn();
+            modEnv_.noteOn();
             punchEnv_.trigger();
-            lfo_.reset();
+
+            voiceRng_ = (voiceSeed != 0u) ? voiceSeed : 0x501E4111u;
+            // Controlled randomness value per note in [-1, +1]
+            uint32_t r = voiceRng_;
+            r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+            voiceRng_ = r;
+            voiceRandVal_ = (static_cast<float>(r & 0xFFFFu) / 32768.0f) - 1.0f;
+
+            lfo1_.reset(voiceRng_ ^ 0xA5A51234u);
+            lfo2_.reset(voiceRng_ ^ 0x3C3C9876u);
+
+            if (p.osc1Mode != 0)
+                osc1ModeDsp_.noteOn(voiceRng_, p.osc1WtPos, true);
+            if (p.osc2Level > 0.0005f)
+                osc2Dsp_.noteOn(voiceRng_, p.osc2WtPos, true);
+            if (p.osc3Level > 0.0005f)
+                osc3Dsp_.noteOn(voiceRng_, p.osc3WtPos, true);
+            noiseGen_.reset();
         }
         active_ = true;
     }
@@ -317,6 +399,7 @@ public:
         sustained_ = false;
         ampEnv_.noteOff();
         fltEnv_.noteOff();
+        modEnv_.noteOff();
     }
 
     void forceStop() noexcept
@@ -325,8 +408,10 @@ public:
         sustained_ = false;
         ampEnv_.reset();
         fltEnv_.reset();
+        modEnv_.reset();
         punchEnv_.reset();
-        lfo_.reset();
+        lfo1_.reset();
+        lfo2_.reset();
         active_ = false;
     }
 
@@ -340,12 +425,16 @@ public:
     float getEnvValue() const noexcept { return ampEnv_.getValue(); }
 
     void renderSample(double sr, const EngineParams& p, const WavetableBank& wtBank,
-                      const CustomWavetable* customWt,
+                      const CustomWavetable* customWt, const CustomSample* customSample,
+                      const MicrotuningTable& tuning,
+                      const RuntimePatchData* patchData,
                       float pitchBendSemitones, float cutoffHz, float reso, float drive,
                       float envAmt, float detuneCents, float width, float wtPos,
                       float osc1Level, float subLevel,
-                      float lfoRateHz, float lfoToWt, float lfoToCut, float env2ToWt,
+                      float lfo1RateHz, float lfo2RateHz,
+                      float lfo1ToWt, float lfo1ToCut, float env2ToWt,
                       float punchAmtSt, float env1DecayMs, float env1ReleaseMs,
+                      const std::array<float, 4>& macroVals,
                       float& outL, float& outR) noexcept
     {
         if (!active_) {
@@ -362,10 +451,43 @@ public:
 
         const float fltVal = fltEnv_.process(sr, p.env2AttackMs, p.env2DecayMs, p.env2Sustain, p.env2ReleaseMs);
         const float punchVal = punchEnv_.process(sr, p.punchDecayMs);
-        const float lfoVal = (std::abs(lfoToWt) > 1.0e-5f || std::abs(lfoToCut) > 1.0e-5f)
-                           ? lfo_.process(sr, lfoRateHz, p.lfo1Shape)
-                           : 0.0f;
 
+        const bool hasModRoutes = (patchData != nullptr && patchData->numModRoutes > 0);
+        const float modEnvVal = hasModRoutes
+                              ? modEnv_.process(sr, p.env3AttackMs, p.env3DecayMs, p.env3Sustain, p.env3ReleaseMs)
+                              : 0.0f;
+
+        const bool needLfo1 = hasModRoutes || std::abs(lfo1ToWt) > 1.0e-5f || std::abs(lfo1ToCut) > 1.0e-5f;
+        const float lfo1Val = needLfo1 ? lfo1_.process(sr, lfo1RateHz, p.lfo1Shape) : 0.0f;
+        const float lfo2Val = hasModRoutes ? lfo2_.process(sr, lfo2RateHz, p.lfo2Shape) : 0.0f;
+
+        // Evaluate Stage 4 Modulation Matrix
+        ModOffsets modOff;
+        if (hasModRoutes) {
+            const float srcVals[kNumModSources] = {
+                ampVal,
+                fltVal,
+                modEnvVal,
+                lfo1Val,
+                lfo2Val,
+                (macroVals[0] - 0.5f) * 2.0f,
+                (macroVals[1] - 0.5f) * 2.0f,
+                (macroVals[2] - 0.5f) * 2.0f,
+                (macroVals[3] - 0.5f) * 2.0f,
+                velocity_,
+                voiceRandVal_
+            };
+            const int nRoutes = std::min(patchData->numModRoutes, kMaxModRoutes);
+            for (int r = 0; r < nRoutes; ++r) {
+                const auto& rt = patchData->modRoutes[static_cast<size_t>(r)];
+                if (!rt.enabled || rt.dest == ModDest::None || std::abs(rt.depth) < 1.0e-5f)
+                    continue;
+                const int sIdx = std::clamp(static_cast<int>(rt.source), 0, kNumModSources - 1);
+                modOff.add(rt.dest, srcVals[sIdx] * rt.depth);
+            }
+        }
+
+        // Pitch glide
         if (std::abs(targetPitchNote_ - currentPitchNote_) > 1.0e-5) {
             if (p.glideMs <= 0.1f) {
                 currentPitchNote_ = targetPitchNote_;
@@ -379,113 +501,188 @@ public:
         const double notePitch = currentPitchNote_
                                + static_cast<double>(pitchBendSemitones)
                                + static_cast<double>(punchVal * punchAmtSt);
-        const double baseFreq = 440.0 * std::pow(2.0, (notePitch - 69.0) / 12.0);
+        const double baseFreq = tuning.noteToHz(notePitch);
 
-        // Modulated WT position (clamped to [0, 1])
-        const float modWtPos = std::clamp(wtPos + lfoVal * lfoToWt * 0.5f + fltVal * env2ToWt, 0.0f, 1.0f);
+        // --- Oscillator 1 ---
+        const float effOsc1Level = std::clamp(osc1Level + modOff.get(ModDest::Osc1Level), 0.0f, 1.5f);
+        const float effOsc1Det = std::clamp(detuneCents + modOff.get(ModDest::Osc1Detune) * 30.0f, 0.0f, 50.0f);
+        const float modWtPos = std::clamp(wtPos + lfo1Val * lfo1ToWt * 0.5f + fltVal * env2ToWt + modOff.get(ModDest::Osc1WtPos), 0.0f, 1.0f);
+        const double osc1PitchShift = static_cast<double>(p.osc1Semi) + static_cast<double>(modOff.get(ModDest::Osc1Pitch) * 24.0f);
+        const double osc1Freq = (std::abs(osc1PitchShift) > 1.0e-5)
+                              ? baseFreq * std::pow(2.0, osc1PitchShift / 12.0)
+                              : baseFreq;
         const bool useCustom = (p.osc1WtSource == 1 && customWt != nullptr && customWt->valid);
 
-        auto sampleOsc = [&](double ph, double dt) noexcept -> float {
-            if (useCustom)
-                return customWt->sample(modWtPos, ph, dt);
-            return wtBank.sample(p.osc1Table, p.osc1Wave, modWtPos, ph, dt);
-        };
-
-        const int unison = std::clamp(p.osc1Unison, 1, kMaxUnison);
         float oscL = 0.0f;
         float oscR = 0.0f;
 
-        if (unison == 1 || detuneCents <= 0.01f) {
-            const double freq = std::min(baseFreq, sr * 0.45);
-            const double dt = freq / sr;
-            const float s = sampleOsc(phases_[0], dt);
-            phases_[0] += dt;
-            if (phases_[0] >= 1.0) phases_[0] -= 1.0;
-            oscL = s;
-            oscR = s;
-        } else if (unison == 2) {
-            const double detRatio = std::pow(2.0, static_cast<double>(detuneCents) / 1200.0);
-            const double dt0 = std::min(baseFreq * detRatio, sr * 0.45) / sr;
-            const double dt1 = std::min(baseFreq / detRatio, sr * 0.45) / sr;
-            const float s0 = sampleOsc(phases_[0], dt0);
-            const float s1 = sampleOsc(phases_[1], dt1);
-            phases_[0] += dt0; if (phases_[0] >= 1.0) phases_[0] -= 1.0;
-            phases_[1] += dt1; if (phases_[1] >= 1.0) phases_[1] -= 1.0;
+        if (p.osc1Mode == 0) {
+            // Exact Stage 2/3 band-limited mipmapped wavetable path for 100% legacy & aliasing parity
+            auto sampleOsc = [&](double ph, double dt) noexcept -> float {
+                if (useCustom)
+                    return customWt->sample(modWtPos, ph, dt);
+                return wtBank.sample(p.osc1Table, p.osc1Wave, modWtPos, ph, dt);
+            };
 
-            const float mid = 0.5f * (s0 + s1);
-            const float side = 0.5f * (s0 - s1) * width;
-            oscL = mid + side;
-            oscR = mid - side;
+            const int unison = std::clamp(p.osc1Unison, 1, kMaxUnison);
+            if (unison == 1 || effOsc1Det <= 0.01f) {
+                const double freq = std::min(osc1Freq, sr * 0.45);
+                const double dt = freq / sr;
+                const float s = sampleOsc(phases_[0], dt);
+                phases_[0] += dt;
+                if (phases_[0] >= 1.0) phases_[0] -= 1.0;
+                oscL = s;
+                oscR = s;
+            } else if (unison == 2) {
+                const double detRatio = std::pow(2.0, static_cast<double>(effOsc1Det) / 1200.0);
+                const double dt0 = std::min(osc1Freq * detRatio, sr * 0.45) / sr;
+                const double dt1 = std::min(osc1Freq / detRatio, sr * 0.45) / sr;
+                const float s0 = sampleOsc(phases_[0], dt0);
+                const float s1 = sampleOsc(phases_[1], dt1);
+                phases_[0] += dt0; if (phases_[0] >= 1.0) phases_[0] -= 1.0;
+                phases_[1] += dt1; if (phases_[1] >= 1.0) phases_[1] -= 1.0;
+
+                const float mid = 0.5f * (s0 + s1);
+                const float side = 0.5f * (s0 - s1) * width;
+                oscL = mid + side;
+                oscR = mid - side;
+            } else {
+                static constexpr std::array<float, kMaxUnison> kOffsets = {
+                    0.0f, -1.0f, 1.0f, -0.58f, 0.58f, -0.29f, 0.29f
+                };
+                const float norm = 1.0f / std::sqrt(static_cast<float>(unison));
+                float sumL = 0.0f, sumR = 0.0f;
+                for (int u = 0; u < unison; ++u) {
+                    const float off = kOffsets[static_cast<size_t>(u)];
+                    const double cents = static_cast<double>(off * effOsc1Det);
+                    const double dt = std::min(osc1Freq * std::pow(2.0, cents / 1200.0), sr * 0.45) / sr;
+                    const float s = sampleOsc(phases_[static_cast<size_t>(u)], dt);
+                    phases_[static_cast<size_t>(u)] += dt;
+                    if (phases_[static_cast<size_t>(u)] >= 1.0) phases_[static_cast<size_t>(u)] -= 1.0;
+
+                    const float pan = std::clamp(off * width, -1.0f, 1.0f);
+                    const float gL = std::sqrt(0.5f * (1.0f - pan));
+                    const float gR = std::sqrt(0.5f * (1.0f + pan));
+                    sumL += s * gL;
+                    sumR += s * gR;
+                }
+                oscL = sumL * norm * 1.35f;
+                oscR = sumR * norm * 1.35f;
+            }
         } else {
-            const float norm = 1.0f / std::sqrt(static_cast<float>(unison));
-            const double halfSpan = 0.5 * static_cast<double>(unison - 1);
-            float sumL = 0.0f;
-            float sumR = 0.0f;
-
-            for (int u = 0; u < unison; ++u) {
-                const double normPos = (static_cast<double>(u) - halfSpan) / halfSpan;
-                const double detSpread = normPos * (0.75 + 0.25 * normPos * normPos);
-                const double detRatio = std::pow(2.0, (detSpread * static_cast<double>(detuneCents)) / 1200.0);
-                const double dt = std::min(baseFreq * detRatio, sr * 0.45) / sr;
-                const float s = sampleOsc(phases_[static_cast<size_t>(u)], dt);
-                phases_[static_cast<size_t>(u)] += dt;
-                if (phases_[static_cast<size_t>(u)] >= 1.0) phases_[static_cast<size_t>(u)] -= 1.0;
-
-                const float pan = static_cast<float>(normPos) * width;
-                const float gL = 0.70710678f * (1.0f - pan * 0.55f);
-                const float gR = 0.70710678f * (1.0f + pan * 0.55f);
-                sumL += s * gL;
-                sumR += s * gR;
-            }
-            oscL = sumL * norm * 1.15f;
-            oscR = sumR * norm * 1.15f;
-
-            if (width > 0.01f) {
-                const float mid = 0.5f * (oscL + oscR);
-                const float side = 0.5f * (oscL - oscR);
-                const float hpCoeff = static_cast<float>(1.0 - std::exp(-2.0 * 3.1415926535 * 120.0 / sr));
-                sideLpState_ += (side - sideLpState_) * hpCoeff;
-                const float sideClean = side - sideLpState_;
-                oscL = mid + sideClean;
-                oscR = mid - sideClean;
-            }
+            // Stage 4 Osc 1 Modes: FM, Granular, Sample, Physical Modeling
+            const int uni = (p.qualityMode == 1) ? std::min(p.osc1Unison, 3) : p.osc1Unison;
+            osc1ModeDsp_.processSample(static_cast<OscMode>(std::clamp(p.osc1Mode, 0, kNumOscModes - 1)),
+                                       osc1Freq, sr, p.osc1Table, p.osc1Wave, modWtPos, effOsc1Det,
+                                       uni, width, useCustom, wtBank, customWt, customSample,
+                                       voiceRng_, oscL, oscR);
         }
 
-        // Phase-locked mono Sub oscillator (1 octave below fundamental, always mono-safe)
-        constexpr double kTwoPi = 6.28318530717958647692;
-        const double dtSub = std::min(baseFreq * 0.5, sr * 0.45) / sr;
-        const float subSig = static_cast<float>(std::sin(kTwoPi * phaseSub_));
-        phaseSub_ += dtSub;
+        // Mono-low side high-pass below ~130 Hz so unison stereo spread never washes out bass/808
+        if (width > 0.01f && (p.osc1Unison >= 3 || p.osc1Mode != 0)) {
+            const float mid = 0.5f * (oscL + oscR);
+            const float side = 0.5f * (oscL - oscR);
+            const float alpha = 1.0f - std::exp(-6.2831853f * 130.0f / static_cast<float>(sr));
+            sideLpState_ += alpha * (side - sideLpState_);
+            const float cleanSide = side - sideLpState_;
+            oscL = mid + cleanSide;
+            oscR = mid - cleanSide;
+        }
+
+        float sigL = oscL * effOsc1Level;
+        float sigR = oscR * effOsc1Level;
+
+        // --- Oscillator 2 (Stage 4) ---
+        const float effOsc2Level = std::clamp(p.osc2Level + modOff.get(ModDest::Osc2Level), 0.0f, 1.5f);
+        if (effOsc2Level > 0.0005f) {
+            const double osc2Pitch = static_cast<double>(p.osc2Semi) + static_cast<double>(modOff.get(ModDest::Osc2Pitch) * 24.0f);
+            const double osc2Freq = baseFreq * std::pow(2.0, osc2Pitch / 12.0);
+            const float pos2 = std::clamp(p.osc2WtPos + modOff.get(ModDest::Osc2WtPos), 0.0f, 1.0f);
+            const int uni2 = (p.qualityMode == 1) ? std::min(p.osc2Unison, 2) : p.osc2Unison;
+            float o2L = 0.0f, o2R = 0.0f;
+            osc2Dsp_.processSample(static_cast<OscMode>(std::clamp(p.osc2Mode, 0, kNumOscModes - 1)),
+                                   osc2Freq, sr, p.osc2Table, 2, pos2, p.osc2DetuneCents,
+                                   uni2, p.osc2Width, false, wtBank, customWt, customSample,
+                                   voiceRng_, o2L, o2R);
+            sigL += o2L * effOsc2Level;
+            sigR += o2R * effOsc2Level;
+        }
+
+        // --- Oscillator 3 (Stage 4) ---
+        const float effOsc3Level = std::clamp(p.osc3Level + modOff.get(ModDest::Osc3Level), 0.0f, 1.5f);
+        if (effOsc3Level > 0.0005f) {
+            const double osc3Pitch = static_cast<double>(p.osc3Semi) + static_cast<double>(modOff.get(ModDest::Osc3Pitch) * 24.0f);
+            const double osc3Freq = baseFreq * std::pow(2.0, osc3Pitch / 12.0);
+            const float pos3 = std::clamp(p.osc3WtPos + modOff.get(ModDest::Osc3WtPos), 0.0f, 1.0f);
+            const int uni3 = (p.qualityMode == 1) ? std::min(p.osc3Unison, 2) : p.osc3Unison;
+            float o3L = 0.0f, o3R = 0.0f;
+            osc3Dsp_.processSample(static_cast<OscMode>(std::clamp(p.osc3Mode, 0, kNumOscModes - 1)),
+                                   osc3Freq, sr, p.osc3Table, 2, pos3, p.osc3DetuneCents,
+                                   uni3, p.osc3Width, false, wtBank, customWt, customSample,
+                                   voiceRng_, o3L, o3R);
+            sigL += o3L * effOsc3Level;
+            sigR += o3R * effOsc3Level;
+        }
+
+        // --- Noise Generator (Stage 4) ---
+        const float effNoiseLevel = std::clamp(p.noiseLevel + modOff.get(ModDest::NoiseLevel), 0.0f, 1.0f);
+        if (effNoiseLevel > 0.0005f) {
+            const float n = noiseGen_.process(static_cast<NoiseType>(std::clamp(p.noiseType, 0, kNumNoiseTypes - 1)),
+                                              p.noiseTone, voiceRng_);
+            sigL += n * effNoiseLevel;
+            sigR += n * effNoiseLevel;
+        }
+
+        // --- Phase-locked mono Sub (-1 octave sine) ---
+        const float effSubLevel = std::clamp(subLevel + modOff.get(ModDest::SubLevel), 0.0f, 1.5f);
+        const double subDt = std::min(baseFreq * 0.5, sr * 0.45) / sr;
+        const float subSample = std::sin(static_cast<float>(phaseSub_ * 6.283185307179586));
+        phaseSub_ += subDt;
         if (phaseSub_ >= 1.0) phaseSub_ -= 1.0;
 
-        const float velGain = (1.0f - p.velSens) + p.velSens * velocity_;
+        sigL += subSample * effSubLevel;
+        sigR += subSample * effSubLevel;
 
-        // Filter Envelope (Env 2) + LFO1 modulate cutoff
-        const float modOctaves = envAmt * fltVal * 4.0f + lfoVal * lfoToCut * 3.2f;
-        const float modCutoff = std::clamp(cutoffHz * std::pow(2.0f, modOctaves), 20.0f, static_cast<float>(sr * 0.44));
-
-        const float inL = oscL * osc1Level + subSig * subLevel;
-        const float inR = oscR * osc1Level + subSig * subLevel;
+        // --- Filter ---
+        const float totalCutOct = envAmt * fltVal * 4.0f
+                                + lfo1ToCut * lfo1Val * 3.2f
+                                + modOff.get(ModDest::FilterCutoff) * 4.5f;
+        const float effCut = std::clamp(cutoffHz * std::pow(2.0f, totalCutOct), 20.0f, 20000.0f);
+        const float effReso = std::clamp(reso + modOff.get(ModDest::FilterReso) * 0.75f, 0.0f, 0.90f);
+        const float effDrive = std::clamp(drive + modOff.get(ModDest::FilterDrive) * 0.85f, 0.0f, 1.0f);
 
         const auto fType = static_cast<FilterType>(std::clamp(p.fltType, 0, 4));
         const auto sMode = static_cast<SplitMode>(std::clamp(p.fltSplitMode, 0, 2));
-        const bool os2x = (p.qualityMode == 0);
+        const bool oversample2x = (p.qualityMode == 0);
 
-        float filtL = filterL_.process(inL, modCutoff, reso, drive, fType, sMode, sr, os2x, -1.0f);
-        float filtR = filterR_.process(inR, modCutoff, reso, drive, fType, sMode, sr, os2x, +1.0f);
+        float fL = filterL_.process(sigL, effCut, effReso, effDrive, fType, sMode, sr, oversample2x, -1.0f);
+        float fR = filterR_.process(sigR, effCut, effReso, effDrive, fType, sMode, sr, oversample2x, +1.0f);
 
-        float curL = filtL * ampVal * velGain;
-        float curR = filtR * ampVal * velGain;
+        // Voice pan modulation
+        const float panMod = std::clamp(modOff.get(ModDest::Pan), -1.0f, 1.0f);
+        if (std::abs(panMod) > 1.0e-4f) {
+            const float gL = std::cos((panMod * 0.5f + 0.5f) * 1.5707963f) * 1.41421356f;
+            const float gR = std::sin((panMod * 0.5f + 0.5f) * 1.5707963f) * 1.41421356f;
+            fL *= gL;
+            fR *= gR;
+        }
+
+        const float velGain = (1.0f - p.velSens) + p.velSens * velocity_;
+        const float masterMod = std::clamp(1.0f + modOff.get(ModDest::MasterGain) * 0.75f, 0.0f, 2.0f);
+        const float voiceGain = ampVal * velGain * masterMod;
+
+        float curL = fL * voiceGain;
+        float curR = fR * voiceGain;
 
         if (stealFadeSamples_ > 0) {
             const float t = static_cast<float>(stealFadeSamples_) / static_cast<float>(stealFadeTotal_);
-            curL = curL * (1.0f - t) + stealLastL_ * t;
-            curR = curR * (1.0f - t) + stealLastR_ * t;
+            curL = curL * (1.0f - t) + lastL_ * t;
+            curR = curR * (1.0f - t) + lastR_ * t;
             --stealFadeSamples_;
         }
 
-        stealLastL_ = curL;
-        stealLastR_ = curR;
+        lastL_ = curL;
+        lastR_ = curR;
         outL = curL;
         outR = curR;
     }
@@ -495,38 +692,52 @@ private:
     bool held_ = false;
     bool sustained_ = false;
     int midiNote_ = -1;
-    float velocity_ = 0.0f;
+    float velocity_ = 1.0f;
     uint64_t age_ = 0;
 
-    std::array<double, kMaxUnison> phases_{};
-    double phaseSub_ = 0.0;
     double currentPitchNote_ = 60.0;
     double targetPitchNote_ = 60.0;
-
-    int stealFadeSamples_ = 0;
-    int stealFadeTotal_ = 1;
-    float stealLastL_ = 0.0f;
-    float stealLastR_ = 0.0f;
+    std::array<double, kMaxUnison> phases_{};
+    double phaseSub_ = 0.0;
     float sideLpState_ = 0.0f;
 
     SmoothADSR ampEnv_;
     SmoothADSR fltEnv_;
-    PitchPunchEnv punchEnv_;
-    SmoothLfo lfo_;
+    SmoothADSR modEnv_;
+    PunchEnv punchEnv_;
+    VoiceLfo lfo1_;
+    VoiceLfo lfo2_;
+
+    OscSlotDSP osc1ModeDsp_;
+    OscSlotDSP osc2Dsp_;
+    OscSlotDSP osc3Dsp_;
+    NoiseGenerator noiseGen_;
+
     SolenFilterChannel filterL_;
     SolenFilterChannel filterR_;
+
+    int stealFadeSamples_ = 0;
+    int stealFadeTotal_ = 1;
+    float lastL_ = 0.0f;
+    float lastR_ = 0.0f;
+
+    uint32_t voiceRng_ = 0x12345678u;
+    float voiceRandVal_ = 0.0f;
 };
 
 class SolenEngine {
 public:
-    static constexpr int kMaxVoices = 8;
+    static constexpr int kMaxVoices = 12;
 
-    void prepare(double sampleRate) noexcept
+    SolenEngine()
+    {
+        for (int i = 0; i < kNumTuningModes; ++i)
+            presetTunings_[static_cast<size_t>(i)] = MicrotuningTable::makePreset(static_cast<TuningMode>(i));
+    }
+
+    void prepare(double sampleRate)
     {
         sampleRate_ = std::max(8000.0, sampleRate);
-        (void) WavetableBank::instance();
-        reset();
-
         const double smoothSec = 0.008;
         smCutoff_.reset(sampleRate_, smoothSec);
         smReso_.reset(sampleRate_, smoothSec);
@@ -539,25 +750,31 @@ public:
         smSubLevel_.reset(sampleRate_, smoothSec);
         smMasterGain_.reset(sampleRate_, smoothSec);
         smPitchBend_.reset(sampleRate_, 0.005);
-        smLfoRate_.reset(sampleRate_, smoothSec);
+        smLfo1Rate_.reset(sampleRate_, smoothSec);
+        smLfo2Rate_.reset(sampleRate_, smoothSec);
         smLfoToWt_.reset(sampleRate_, smoothSec);
         smLfoToCut_.reset(sampleRate_, smoothSec);
         smEnv2ToWt_.reset(sampleRate_, smoothSec);
         for (auto& sm : smMacros_)
             sm.reset(sampleRate_, smoothSec);
+
+        fxRack_.prepare(sampleRate_);
         smoothersPrimed_ = false;
+        reset();
     }
 
     void reset() noexcept
     {
         for (auto& v : voices_)
             v.reset();
+        fxRack_.reset();
         monoStackSize_ = 0;
         sustainPedal_ = false;
         pitchBendNorm_ = 0.0f;
         lastPlayedNote_ = 60.0;
         hasLastNote_ = false;
         ageCounter_ = 0;
+        noteTriggerCount_ = 0;
         swapFadeRequested_.store(false, std::memory_order_relaxed);
         swapFadeSamples_ = 0;
         swapFadeTotal_ = 1;
@@ -588,6 +805,9 @@ public:
         }
 
         const float masterLin = std::pow(10.0f, p.masterGainDb / 20.0f);
+        const float effLfo1Hz = syncDivToHz(p.lfo1Sync, p.lfo1RateHz, p.hostBpm);
+        const float effLfo2Hz = syncDivToHz(p.lfo2Sync, p.lfo2RateHz, p.hostBpm);
+
         if (!smoothersPrimed_) {
             smCutoff_.setCurrentAndTargetValue(p.fltCutoffHz);
             smReso_.setCurrentAndTargetValue(p.fltReso);
@@ -600,7 +820,8 @@ public:
             smSubLevel_.setCurrentAndTargetValue(p.subLevel);
             smMasterGain_.setCurrentAndTargetValue(masterLin);
             smPitchBend_.setCurrentAndTargetValue(pitchBendNorm_);
-            smLfoRate_.setCurrentAndTargetValue(p.lfo1RateHz);
+            smLfo1Rate_.setCurrentAndTargetValue(effLfo1Hz);
+            smLfo2Rate_.setCurrentAndTargetValue(effLfo2Hz);
             smLfoToWt_.setCurrentAndTargetValue(p.lfo1ToWt);
             smLfoToCut_.setCurrentAndTargetValue(p.lfo1ToCut);
             smEnv2ToWt_.setCurrentAndTargetValue(p.env2ToWt);
@@ -618,7 +839,8 @@ public:
             smOsc1Level_.setTargetValue(p.osc1Level);
             smSubLevel_.setTargetValue(p.subLevel);
             smMasterGain_.setTargetValue(masterLin);
-            smLfoRate_.setTargetValue(p.lfo1RateHz);
+            smLfo1Rate_.setTargetValue(effLfo1Hz);
+            smLfo2Rate_.setTargetValue(effLfo2Hz);
             smLfoToWt_.setTargetValue(p.lfo1ToWt);
             smLfoToCut_.setTargetValue(p.lfo1ToCut);
             smEnv2ToWt_.setTargetValue(p.env2ToWt);
@@ -629,90 +851,115 @@ public:
         const auto& wtBank = WavetableBank::instance();
         const CustomWavetable* customWt = (patchData != nullptr && patchData->customWt.valid)
                                         ? &patchData->customWt : nullptr;
+        const CustomSample* customSample = (patchData != nullptr && patchData->customSample.valid)
+                                         ? &patchData->customSample : nullptr;
         const bool applyMacros = (patchData != nullptr && patchData->hasMacroRoutes);
+
+        // Select active microtuning table (lock-free)
+        const int tIdx = std::clamp(p.tuningMode, 0, kNumTuningModes - 1);
+        const MicrotuningTable& activeTuning = (tIdx == static_cast<int>(TuningMode::CustomScala)
+                                                && patchData != nullptr && patchData->hasCustomScala)
+                                             ? patchData->customScala
+                                             : presetTunings_[static_cast<size_t>(tIdx)];
+
+        const uint64_t activeSeed = (patchData != nullptr) ? patchData->randomSeed : randomSeed_;
 
         float* chL = buffer.getWritePointer(0);
         float* chR = (numCh > 1) ? buffer.getWritePointer(1) : nullptr;
-        for (int ch = 2; ch < numCh; ++ch)
-            buffer.clear(ch, 0, numSamples);
 
         auto midiIt = midi.cbegin();
         const auto midiEnd = midi.cend();
 
+        // Compute block-level FX parameter modulations from Macros (if routed via ModMatrix)
+        FxParams effFx = p.fx;
+        if (patchData != nullptr && patchData->numModRoutes > 0) {
+            for (int r = 0; r < std::min(patchData->numModRoutes, kMaxModRoutes); ++r) {
+                const auto& rt = patchData->modRoutes[static_cast<size_t>(r)];
+                if (!rt.enabled || std::abs(rt.depth) < 1.0e-5f) continue;
+                float srcV = 0.0f;
+                if (rt.source >= ModSource::Macro1 && rt.source <= ModSource::Macro4) {
+                    const int mi = static_cast<int>(rt.source) - static_cast<int>(ModSource::Macro1);
+                    srcV = (p.macros[static_cast<size_t>(mi)] - 0.5f) * 2.0f;
+                } else {
+                    continue;
+                }
+                switch (rt.dest) {
+                    case ModDest::FxDistDrive: effFx.distDrive = std::clamp(effFx.distDrive + srcV * rt.depth, 0.0f, 1.0f); break;
+                    case ModDest::FxChorusMix: effFx.chorusMix = std::clamp(effFx.chorusMix + srcV * rt.depth, 0.0f, 1.0f); break;
+                    case ModDest::FxDelayMix:  effFx.delayMix  = std::clamp(effFx.delayMix  + srcV * rt.depth, 0.0f, 1.0f); break;
+                    case ModDest::FxReverbMix: effFx.reverbMix = std::clamp(effFx.reverbMix + srcV * rt.depth, 0.0f, 1.0f); break;
+                    default: break;
+                }
+            }
+        }
+
+        const bool anyFxEnabled = effFx.distOn || effFx.chorusOn || effFx.phaserOn
+                               || effFx.delayOn || effFx.reverbOn || effFx.eqOn || effFx.compOn;
+
         for (int i = 0; i < numSamples; ++i) {
             while (midiIt != midiEnd && (*midiIt).samplePosition <= i) {
-                handleMidi((*midiIt).getMessage(), p);
+                handleMidi((*midiIt).getMessage(), p, activeSeed);
                 ++midiIt;
             }
 
-            float cutoff   = smCutoff_.getNextValue();
-            float reso     = smReso_.getNextValue();
-            float drive    = smDrive_.getNextValue();
-            float envAmt   = smEnvAmt_.getNextValue();
-            float detune   = smDetune_.getNextValue();
-            float width    = smWidth_.getNextValue();
-            float wtPos    = smWtPos_.getNextValue();
-            float oscLvl   = smOsc1Level_.getNextValue();
-            float subLvl   = smSubLevel_.getNextValue();
-            float gain     = smMasterGain_.getNextValue();
-            float bendSt   = smPitchBend_.getNextValue() * static_cast<float>(p.pitchBendRange);
-            float lfoRate  = smLfoRate_.getNextValue();
-            float lfoToWt  = smLfoToWt_.getNextValue();
-            float lfoToCut = smLfoToCut_.getNextValue();
-            float env2ToWt = smEnv2ToWt_.getNextValue();
-            float punchAmt = p.punchAmtSt;
-            float env1Dec  = p.env1DecayMs;
-            float env1Rel  = p.env1ReleaseMs;
+            float cutoff    = smCutoff_.getNextValue();
+            float reso      = smReso_.getNextValue();
+            float drive     = smDrive_.getNextValue();
+            float envAmt    = smEnvAmt_.getNextValue();
+            float detune    = smDetune_.getNextValue();
+            float width     = smWidth_.getNextValue();
+            float wtPos     = smWtPos_.getNextValue();
+            float oscLvl    = smOsc1Level_.getNextValue();
+            float subLvl    = smSubLevel_.getNextValue();
+            const float gain = smMasterGain_.getNextValue();
+            const float bendSt = smPitchBend_.getNextValue() * static_cast<float>(p.pitchBendRange);
+            float lfo1Rate = smLfo1Rate_.getNextValue();
+            const float lfo2Rate = smLfo2Rate_.getNextValue();
+            float lfoToWt   = smLfoToWt_.getNextValue();
+            float lfoToCut  = smLfoToCut_.getNextValue();
+            float env2ToWt  = smEnv2ToWt_.getNextValue();
+            float punchAmt  = p.punchAmtSt;
+            float env1Dec   = p.env1DecayMs;
+            float env1Rel   = p.env1ReleaseMs;
 
-            float mVal[4] = {
-                smMacros_[0].getNextValue(),
-                smMacros_[1].getNextValue(),
-                smMacros_[2].getNextValue(),
-                smMacros_[3].getNextValue()
-            };
+            std::array<float, 4> macroVals{};
+            for (int m = 0; m < 4; ++m)
+                macroVals[static_cast<size_t>(m)] = smMacros_[static_cast<size_t>(m)].getNextValue();
 
+            // Legacy Stage 3 macro routes (preserved for v0.3.0 recall)
             if (applyMacros) {
-                float cutOct = 0.0f;
-                float lfoRateOct = 0.0f;
-                float decOct = 0.0f;
-                float relOct = 0.0f;
                 for (int m = 0; m < 4; ++m) {
-                    const float delta = (mVal[m] - 0.5f) * 2.0f; // [-1, +1], 0 at center
-                    if (std::abs(delta) < 1.0e-5f) continue;
+                    const float mv = macroVals[static_cast<size_t>(m)];
+                    const float delta = (mv - 0.5f) * 2.0f;
+                    if (std::abs(delta) < 1.0e-5f)
+                        continue;
                     const auto& def = patchData->macros[static_cast<size_t>(m)];
                     for (const auto& rt : def.routes) {
                         if (rt.target == MacroTarget::None || std::abs(rt.depth) < 1.0e-5f)
                             continue;
-                        const float v = delta * rt.depth;
+                        const float amt = delta * rt.depth;
                         switch (rt.target) {
-                            case MacroTarget::CutoffOct:    cutOct += v; break;
-                            case MacroTarget::WtPos:        wtPos += v; break;
-                            case MacroTarget::Drive:        drive += v; break;
-                            case MacroTarget::Reso:         reso += v; break;
-                            case MacroTarget::Detune:       detune += v; break;
-                            case MacroTarget::Width:        width += v; break;
-                            case MacroTarget::SubLevel:     subLvl += v; break;
-                            case MacroTarget::PunchAmt:     punchAmt += v; break;
-                            case MacroTarget::EnvAmt:       envAmt += v; break;
-                            case MacroTarget::LfoRate:      lfoRateOct += v; break;
-                            case MacroTarget::LfoToWt:      lfoToWt += v; break;
-                            case MacroTarget::LfoToCut:     lfoToCut += v; break;
-                            case MacroTarget::Env2ToWt:     env2ToWt += v; break;
-                            case MacroTarget::Env1DecayMul: decOct += v; break;
-                            case MacroTarget::Env1RelMul:   relOct += v; break;
+                            case MacroTarget::CutoffOct:    cutoff *= std::pow(2.0f, amt); break;
+                            case MacroTarget::WtPos:        wtPos += amt; break;
+                            case MacroTarget::Drive:        drive += amt; break;
+                            case MacroTarget::Reso:         reso += amt; break;
+                            case MacroTarget::Detune:       detune += amt; break;
+                            case MacroTarget::Width:        width += amt; break;
+                            case MacroTarget::SubLevel:     subLvl += amt; break;
+                            case MacroTarget::PunchAmt:     punchAmt += amt; break;
+                            case MacroTarget::EnvAmt:       envAmt += amt; break;
+                            case MacroTarget::LfoRate:      lfo1Rate *= std::pow(2.0f, amt); break;
+                            case MacroTarget::LfoToWt:      lfoToWt += amt; break;
+                            case MacroTarget::LfoToCut:     lfoToCut += amt; break;
+                            case MacroTarget::Env2ToWt:     env2ToWt += amt; break;
+                            case MacroTarget::Env1DecayMul: env1Dec *= std::pow(2.0f, amt); break;
+                            case MacroTarget::Env1RelMul:   env1Rel *= std::pow(2.0f, amt); break;
+                            case MacroTarget::None:
                             default: break;
                         }
                     }
                 }
-                if (std::abs(cutOct) > 1.0e-5f)
-                    cutoff = std::clamp(cutoff * std::pow(2.0f, cutOct), 20.0f, 20000.0f);
-                if (std::abs(lfoRateOct) > 1.0e-5f)
-                    lfoRate = std::clamp(lfoRate * std::pow(2.0f, lfoRateOct), 0.05f, 16.0f);
-                if (std::abs(decOct) > 1.0e-5f)
-                    env1Dec = std::clamp(env1Dec * std::pow(2.0f, decOct), 5.0f, 4000.0f);
-                if (std::abs(relOct) > 1.0e-5f)
-                    env1Rel = std::clamp(env1Rel * std::pow(2.0f, relOct), 5.0f, 4000.0f);
-
+                cutoff   = std::clamp(cutoff, 20.0f, 20000.0f);
                 wtPos    = std::clamp(wtPos, 0.0f, 1.0f);
                 drive    = std::clamp(drive, 0.0f, 1.0f);
                 reso     = std::clamp(reso, 0.0f, 0.90f);
@@ -731,9 +978,12 @@ public:
             for (auto& v : voices_) {
                 if (v.isActive()) {
                     float vl = 0.0f, vr = 0.0f;
-                    v.renderSample(sampleRate_, p, wtBank, customWt, bendSt, cutoff, reso, drive,
+                    v.renderSample(sampleRate_, p, wtBank, customWt, customSample,
+                                   activeTuning, patchData,
+                                   bendSt, cutoff, reso, drive,
                                    envAmt, detune, width, wtPos, oscLvl, subLvl,
-                                   lfoRate, lfoToWt, lfoToCut, env2ToWt, punchAmt, env1Dec, env1Rel,
+                                   lfo1Rate, lfo2Rate, lfoToWt, lfoToCut, env2ToWt,
+                                   punchAmt, env1Dec, env1Rel, macroVals,
                                    vl, vr);
                     mixL += vl;
                     mixR += vr;
@@ -741,14 +991,35 @@ public:
             }
 
             constexpr float kVoiceHeadroom = 0.42f;
-            auto softLimit = [](float x) noexcept {
-                const float a = std::abs(x);
-                if (a <= 0.85f) return x;
-                const float lim = 0.85f + 0.145f * std::tanh((a - 0.85f) / 0.145f);
-                return (x >= 0.0f) ? lim : -lim;
-            };
-            float outL = softLimit(mixL * kVoiceHeadroom * gain);
-            float outR = softLimit(mixR * kVoiceHeadroom * gain);
+            const float preL = mixL * kVoiceHeadroom * gain;
+            const float preR = mixR * kVoiceHeadroom * gain;
+
+            if (chR != nullptr) {
+                chL[i] = preL;
+                chR[i] = preR;
+            } else {
+                chL[i] = 0.5f * (preL + preR);
+            }
+        }
+
+        // --- Stage 4 Reorderable Stereo Effects Rack (zero allocs, skipped when all FX bypassed) ---
+        if (anyFxEnabled) {
+            static constexpr std::array<int, kNumEffects> kDefaultOrder = { 0, 1, 2, 3, 4, 5, 6 };
+            const auto& fxOrder = (patchData != nullptr) ? patchData->fxOrder : kDefaultOrder;
+            fxRack_.processBlock(chL, chR, numSamples, effFx, fxOrder, p.hostBpm);
+        }
+
+        // Final soft limiter, swap crossfade, NaN guard & live oscilloscope feed
+        auto softLimit = [](float x) noexcept {
+            const float a = std::abs(x);
+            if (a <= 0.85f) return x;
+            const float lim = 0.85f + 0.145f * std::tanh((a - 0.85f) / 0.145f);
+            return (x >= 0.0f) ? lim : -lim;
+        };
+
+        for (int i = 0; i < numSamples; ++i) {
+            float outL = softLimit(chL[i]);
+            float outR = (chR != nullptr) ? softLimit(chR[i]) : outL;
 
             if (swapFadeSamples_ > 0) {
                 const float t = static_cast<float>(swapFadeSamples_) / static_cast<float>(swapFadeTotal_);
@@ -786,7 +1057,19 @@ public:
 private:
     static constexpr int kMonoStackMax = 32;
 
-    void handleMidi(const juce::MidiMessage& msg, const EngineParams& p) noexcept
+    uint32_t nextVoiceSeed(bool locked, uint64_t baseSeed) noexcept
+    {
+        ++noteTriggerCount_;
+        if (locked) {
+            uint64_t x = baseSeed ^ (noteTriggerCount_ * 0x9E3779B97F4A7C15ULL);
+            x ^= x >> 33; x *= 0xFF51AFD7ED558CCDULL; x ^= x >> 33;
+            return static_cast<uint32_t>(x & 0xFFFFFFFFu) | 1u;
+        }
+        freeRngState_ = freeRngState_ * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<uint32_t>((freeRngState_ >> 32) & 0xFFFFFFFFu) | 1u;
+    }
+
+    void handleMidi(const juce::MidiMessage& msg, const EngineParams& p, uint64_t activeSeed) noexcept
     {
         if (msg.isNoteOn()) {
             const int note = msg.getNoteNumber();
@@ -795,7 +1078,7 @@ private:
                 handleNoteOff(note, p);
                 return;
             }
-            handleNoteOn(note, vel, p);
+            handleNoteOn(note, vel, p, activeSeed);
         } else if (msg.isNoteOff()) {
             handleNoteOff(msg.getNoteNumber(), p);
         } else if (msg.isPitchWheel()) {
@@ -842,10 +1125,11 @@ private:
         }
     }
 
-    void handleNoteOn(int note, float vel, const EngineParams& p) noexcept
+    void handleNoteOn(int note, float vel, const EngineParams& p, uint64_t activeSeed) noexcept
     {
         const auto mode = static_cast<VoiceMode>(std::clamp(p.voiceMode, 0, 2));
         ++ageCounter_;
+        const uint32_t vSeed = nextVoiceSeed(p.randLock, activeSeed);
 
         if (mode == VoiceMode::Mono || mode == VoiceMode::Legato) {
             for (int i = 1; i < kMaxVoices; ++i) {
@@ -860,7 +1144,7 @@ private:
             const bool isLegato = (mode == VoiceMode::Legato) && hadHeld && v.isActive();
             const bool doGlide = (p.glideMs > 0.1f) && (mode == VoiceMode::Mono ? hasLastNote_ : isLegato);
             const double startPitch = v.isActive() ? v.getCurrentPitchNote() : lastPlayedNote_;
-            v.startNote(note, vel, ageCounter_, isLegato, doGlide, startPitch, sampleRate_);
+            v.startNote(note, vel, ageCounter_, isLegato, doGlide, startPitch, sampleRate_, vSeed, p);
             lastPlayedNote_ = static_cast<double>(note);
             hasLastNote_ = true;
             return;
@@ -877,9 +1161,9 @@ private:
             float lowestEnv = 10.0f;
             uint64_t oldest = UINT64_MAX;
             for (int i = 0; i < kMaxVoices; ++i) {
-                const auto& v = voices_[static_cast<size_t>(i)];
-                if (!v.isHeld() && v.getEnvValue() < lowestEnv) {
-                    lowestEnv = v.getEnvValue();
+                const auto& vc = voices_[static_cast<size_t>(i)];
+                if (!vc.isHeld() && vc.getEnvValue() < lowestEnv) {
+                    lowestEnv = vc.getEnvValue();
                     slot = i;
                 }
             }
@@ -892,10 +1176,9 @@ private:
                 }
             }
         }
-        if (slot < 0) slot = 0;
 
         const bool doGlide = (p.glideMs > 0.1f) && hasLastNote_;
-        voices_[static_cast<size_t>(slot)].startNote(note, vel, ageCounter_, false, doGlide, lastPlayedNote_, sampleRate_);
+        voices_[static_cast<size_t>(slot)].startNote(note, vel, ageCounter_, false, doGlide, lastPlayedNote_, sampleRate_, vSeed, p);
         lastPlayedNote_ = static_cast<double>(note);
         hasLastNote_ = true;
     }
@@ -905,35 +1188,27 @@ private:
         const auto mode = static_cast<VoiceMode>(std::clamp(p.voiceMode, 0, 2));
 
         if (mode == VoiceMode::Mono || mode == VoiceMode::Legato) {
-            const int prevTop = (monoStackSize_ > 0) ? monoNotes_[static_cast<size_t>(monoStackSize_ - 1)] : -1;
             removeMonoNote(note);
-
+            auto& v = voices_[0];
             if (monoStackSize_ > 0) {
-                const int newTop = monoNotes_[static_cast<size_t>(monoStackSize_ - 1)];
-                const float newVel = monoVels_[static_cast<size_t>(monoStackSize_ - 1)];
-                if (newTop != prevTop) {
-                    auto& v = voices_[0];
-                    const bool isLegato = (mode == VoiceMode::Legato) && v.isActive();
-                    const bool doGlide = (p.glideMs > 0.1f);
-                    const double startPitch = v.isActive() ? v.getCurrentPitchNote() : lastPlayedNote_;
-                    ++ageCounter_;
-                    v.startNote(newTop, newVel, ageCounter_, isLegato, doGlide, startPitch, sampleRate_);
-                    lastPlayedNote_ = static_cast<double>(newTop);
-                }
-            } else {
-                auto& v = voices_[0];
-                if (v.isActive()) {
-                    if (sustainPedal_)
-                        v.setSustained(true);
-                    else
-                        v.releaseNote();
-                }
+                const auto& top = monoStack_[static_cast<size_t>(monoStackSize_ - 1)];
+                const bool isLegato = (mode == VoiceMode::Legato);
+                const bool doGlide = (p.glideMs > 0.1f);
+                const double startPitch = v.getCurrentPitchNote();
+                ++ageCounter_;
+                v.startNote(top.note, top.vel, ageCounter_, isLegato, doGlide, startPitch, sampleRate_, 0x501E4111u, p);
+                lastPlayedNote_ = static_cast<double>(top.note);
+            } else if (v.isActive()) {
+                if (sustainPedal_)
+                    v.setSustained(true);
+                else
+                    v.releaseNote();
             }
             return;
         }
 
         for (auto& v : voices_) {
-            if (v.isActive() && v.getMidiNote() == note && v.isHeld()) {
+            if (v.isActive() && v.isHeld() && v.getMidiNote() == note) {
                 if (sustainPedal_)
                     v.setSustained(true);
                 else
@@ -942,70 +1217,70 @@ private:
         }
     }
 
+    struct MonoEntry { int note = 0; float vel = 1.0f; };
+
     void pushMonoNote(int note, float vel) noexcept
     {
         removeMonoNote(note);
-        if (monoStackSize_ >= kMonoStackMax) {
-            for (int i = 1; i < kMonoStackMax; ++i) {
-                monoNotes_[static_cast<size_t>(i - 1)] = monoNotes_[static_cast<size_t>(i)];
-                monoVels_[static_cast<size_t>(i - 1)] = monoVels_[static_cast<size_t>(i)];
-            }
-            monoStackSize_ = kMonoStackMax - 1;
+        if (monoStackSize_ < kMonoStackMax) {
+            monoStack_[static_cast<size_t>(monoStackSize_++)] = { note, vel };
+        } else {
+            for (int i = 1; i < kMonoStackMax; ++i)
+                monoStack_[static_cast<size_t>(i - 1)] = monoStack_[static_cast<size_t>(i)];
+            monoStack_[kMonoStackMax - 1] = { note, vel };
         }
-        monoNotes_[static_cast<size_t>(monoStackSize_)] = note;
-        monoVels_[static_cast<size_t>(monoStackSize_)] = vel;
-        ++monoStackSize_;
     }
 
     void removeMonoNote(int note) noexcept
     {
+        int out = 0;
         for (int i = 0; i < monoStackSize_; ++i) {
-            if (monoNotes_[static_cast<size_t>(i)] == note) {
-                for (int j = i; j + 1 < monoStackSize_; ++j) {
-                    monoNotes_[static_cast<size_t>(j)] = monoNotes_[static_cast<size_t>(j + 1)];
-                    monoVels_[static_cast<size_t>(j)] = monoVels_[static_cast<size_t>(j + 1)];
-                }
-                --monoStackSize_;
-                break;
-            }
+            if (monoStack_[static_cast<size_t>(i)].note != note)
+                monoStack_[static_cast<size_t>(out++)] = monoStack_[static_cast<size_t>(i)];
         }
+        monoStackSize_ = out;
     }
 
     double sampleRate_ = 48000.0;
     std::array<SolenVoice, kMaxVoices> voices_{};
-    std::array<int, kMonoStackMax> monoNotes_{};
-    std::array<float, kMonoStackMax> monoVels_{};
+    EffectsRack fxRack_;
+    std::array<MicrotuningTable, kNumTuningModes> presetTunings_{};
+
+    std::array<MonoEntry, kMonoStackMax> monoStack_{};
     int monoStackSize_ = 0;
     bool sustainPedal_ = false;
     float pitchBendNorm_ = 0.0f;
     double lastPlayedNote_ = 60.0;
     bool hasLastNote_ = false;
     uint64_t ageCounter_ = 0;
-    uint64_t randomSeed_ = 0x501E4A11C0DE0001ULL;
+    uint64_t noteTriggerCount_ = 0;
+    uint64_t randomSeed_ = 0x501E4000C0FFEE11ULL;
+    uint64_t freeRngState_ = 0x9E3779B97F4A7C15ULL;
+
+    bool smoothersPrimed_ = false;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> smCutoff_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smReso_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smDrive_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smEnvAmt_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smDetune_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smWidth_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smWtPos_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smOsc1Level_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smSubLevel_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smMasterGain_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smPitchBend_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smLfo1Rate_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smLfo2Rate_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smLfoToWt_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smLfoToCut_;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smEnv2ToWt_;
+    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 4> smMacros_{};
 
     std::atomic<bool> swapFadeRequested_{ false };
     int swapFadeSamples_ = 0;
     int swapFadeTotal_ = 1;
     float lastOutL_ = 0.0f;
     float lastOutR_ = 0.0f;
-
-    bool smoothersPrimed_ = false;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> smCutoff_;
-    juce::SmoothedValue<float> smReso_;
-    juce::SmoothedValue<float> smDrive_;
-    juce::SmoothedValue<float> smEnvAmt_;
-    juce::SmoothedValue<float> smDetune_;
-    juce::SmoothedValue<float> smWidth_;
-    juce::SmoothedValue<float> smWtPos_;
-    juce::SmoothedValue<float> smOsc1Level_;
-    juce::SmoothedValue<float> smSubLevel_;
-    juce::SmoothedValue<float> smMasterGain_;
-    juce::SmoothedValue<float> smPitchBend_;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> smLfoRate_;
-    juce::SmoothedValue<float> smLfoToWt_;
-    juce::SmoothedValue<float> smLfoToCut_;
-    juce::SmoothedValue<float> smEnv2ToWt_;
-    std::array<juce::SmoothedValue<float>, 4> smMacros_;
 
     ScopeBuffer scope_;
 };

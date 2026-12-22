@@ -1,3 +1,12 @@
+## v0.4.0 (2026-12-22) - Stage 4: Full Synth Engine
+- 3 oscillator slots (Osc 1-3) with 5 modes each: Wavetable, FM, Granular, Sample (6 built-in original samples + optional WAV load), and Physical Modeling, plus phase-locked mono Sub and 4-type Noise generator.
+- Interactive Hand Wave Editor (WAVE EDIT tab) with 8-frame freehand drawing, Smooth/Normalize/Invert/Seed tools, off-audio-thread mipmap rebuilds, and bit-exact DAW state recall.
+- Full Drag-and-Drop Modulation Matrix (11 sources: Env 1-3, LFO 1-2 with tempo sync, 4 Macros, Velocity, Controlled Randomness with Random Lock deterministic export parity).
+- Reorderable 7-effect stereo rack: Distortion, Chorus, Phaser, tempo-synced Delay, Reverb, 3-Band EQ, and Compressor.
+- Microtuning (12-TET, Just Intonation, Werckmeister III, 24-TET, and custom .scl Scala files).
+- Stage 4 Generate engine integration + tuned 808 near-duplicate diversity (35.6% near-dup, down from 93% in v0.3.0).
+- Clean 4-tab ceramic UI (1040x730 default, resizable).
+
 ## v0.3.0 — Stage 3: GENERATE Engine (Dec 22, 2026)
 - Added offline, rule-based GENERATE engine across 9 types (808, Bass, Lead, Pad, Pluck, Keys, Bell, Texture, FX) and 6 moods (Rage, Pluggnb, Dark, Bright, Dreamy, Gritty) with Brightness, Movement, Complexity, and Weirdness controls.
 - Added procedural band-limited wavetable generator (5 synthesis families) embedded in DAW project state for bit-exact recall.

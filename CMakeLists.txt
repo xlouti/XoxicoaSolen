@@ -8,7 +8,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-project(XoxicoaSolen VERSION 0.3.0 LANGUAGES C CXX)
+project(XoxicoaSolen VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -99,6 +99,17 @@ if(SOLEN_BUILD_TESTS)
         ${SOLEN_DEFS}
         JucePlugin_Name="Xoxicoa Solen")
     target_link_libraries(SolenStage3Tests PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
+    add_executable(SolenStage4Tests tests/Stage4Tests.cpp ${SOLEN_SOURCES})
+    target_include_directories(SolenStage4Tests PRIVATE Source)
+    target_compile_definitions(SolenStage4Tests PRIVATE
+        ${SOLEN_DEFS}
+        JucePlugin_Name="Xoxicoa Solen")
+    target_link_libraries(SolenStage4Tests PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
         juce::juce_recommended_config_flags
