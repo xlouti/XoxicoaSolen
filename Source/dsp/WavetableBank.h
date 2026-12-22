@@ -5,6 +5,7 @@
 #include <cmath>
 #include <complex>
 #include <vector>
+#include "../State.h"
 
 namespace solen {
 
@@ -363,6 +364,57 @@ private:
 
     std::array<FrameMipmaps, 5> classicFrames_;
     std::array<std::array<FrameMipmaps, kFramesPerWt>, kNumTables - 1> tables_;
+};
+
+
+// Runtime band-limited custom wavetable built from an EmbeddedWavetable (generated in code and persisted in state).
+struct CustomWavetable {
+    static constexpr int kFrames = WavetableBank::kFramesPerWt;
+    bool valid = false;
+    juce::String name;
+    std::array<WavetableBank::FrameMipmaps, kFrames> frames{};
+
+    static CustomWavetable buildFromEmbedded(const EmbeddedWavetable& emb)
+    {
+        CustomWavetable cw;
+        if (emb.frameCount <= 0 || emb.frameSize < 32 ||
+            static_cast<int>(emb.samples.size()) < emb.frameCount * emb.frameSize)
+            return cw;
+
+        juce::dsp::FFT fft(WavetableBank::kFftOrder);
+        cw.name = emb.name;
+        std::vector<float> cycle(static_cast<size_t>(emb.frameSize));
+        for (int f = 0; f < kFrames; ++f) {
+            const int srcF = std::min(f, emb.frameCount - 1);
+            const float* src = emb.samples.data() + static_cast<size_t>(srcF) * static_cast<size_t>(emb.frameSize);
+            std::copy(src, src + emb.frameSize, cycle.begin());
+            cw.frames[static_cast<size_t>(f)] = WavetableBank::buildFrameFromTimeDomain(cycle, fft);
+        }
+        cw.valid = true;
+        return cw;
+    }
+
+    inline float sample(float wtPos, double phase, double dt) const noexcept
+    {
+        if (!valid) return 0.0f;
+        const float pos = std::clamp(wtPos, 0.0f, 1.0f);
+        const float scaled = pos * static_cast<float>(kFrames - 1);
+        const int f0 = std::min(kFrames - 2, static_cast<int>(scaled));
+        const float frac = scaled - static_cast<float>(f0);
+        const float a = WavetableBank::sampleFrame(frames[static_cast<size_t>(f0)], phase, dt);
+        const float b = WavetableBank::sampleFrame(frames[static_cast<size_t>(f0 + 1)], phase, dt);
+        return a * (1.0f - frac) + b * frac;
+    }
+
+    void fillPreviewWave(float wtPos, float* dst, int numPoints) const noexcept
+    {
+        if (!valid || numPoints <= 0) return;
+        const double dt = 1.0 / 256.0;
+        for (int i = 0; i < numPoints; ++i) {
+            const double ph = static_cast<double>(i) / static_cast<double>(numPoints);
+            dst[i] = sample(wtPos, ph, dt);
+        }
+    }
 };
 
 } // namespace solen

@@ -27,7 +27,7 @@ inline constexpr const char* pitchBendRange = "pitch_bend_range";
 inline constexpr const char* velSens        = "vel_sens";
 inline constexpr const char* masterGain     = "master_gain";
 
-// Stage 2 additions
+// Stage 2 additions (permanent, unchanged)
 inline constexpr const char* osc1Table      = "osc1_table";
 inline constexpr const char* osc1WtPos      = "osc1_wt_pos";
 inline constexpr const char* osc1Unison     = "osc1_unison";
@@ -46,19 +46,67 @@ inline constexpr const char* punchAmt       = "punch_amt";
 inline constexpr const char* punchDecay     = "punch_decay";
 
 inline constexpr const char* qualityMode    = "quality_mode";
+
+// Stage 3 additions (Generate Engine internal mod + custom WT switch + 4 Macros)
+inline constexpr const char* osc1WtSource   = "osc1_wt_source";
+inline constexpr const char* lfo1Shape      = "lfo1_shape";
+inline constexpr const char* lfo1Rate       = "lfo1_rate";
+inline constexpr const char* lfo1ToWt       = "lfo1_to_wt";
+inline constexpr const char* lfo1ToCut      = "lfo1_to_cut";
+inline constexpr const char* env2ToWt       = "env2_to_wt";
+
+inline constexpr const char* macro1         = "macro_1";
+inline constexpr const char* macro2         = "macro_2";
+inline constexpr const char* macro3         = "macro_3";
+inline constexpr const char* macro4         = "macro_4";
 } // namespace ParamID
 
-enum class WaveShape  : int { Sine = 0, Triangle = 1, Saw = 2, Square = 3 };
-enum class VoiceMode  : int { Poly = 0, Mono = 1, Legato = 2 };
-enum class FilterType : int { Ladder24 = 0, SVF_LP = 1, SVF_BP = 2, SVF_HP = 3, SplitFold = 4 };
-enum class SplitMode  : int { Wavefold = 0, TubeClip = 1, AirSmear = 2 };
+enum class WaveShape   : int { Sine = 0, Triangle = 1, Saw = 2, Square = 3 };
+enum class VoiceMode   : int { Poly = 0, Mono = 1, Legato = 2 };
+enum class FilterType  : int { Ladder24 = 0, SVF_LP = 1, SVF_BP = 2, SVF_HP = 3, SplitFold = 4 };
+enum class SplitMode   : int { Wavefold = 0, TubeClip = 1, AirSmear = 2 };
 enum class QualityMode : int { HQ = 0, Eco = 1 };
+enum class WtSource    : int { Bank = 0, Generated = 1 };
+enum class LfoShape    : int { Sine = 0, Triangle = 1, Saw = 2, Drift = 3 };
+
+enum class SoundType : int {
+    S808 = 0, Bass = 1, Lead = 2, Pad = 3, Pluck = 4, Keys = 5, Bell = 6, Texture = 7, FX = 8
+};
+inline constexpr int kNumSoundTypes = 9;
+
+enum class SoundMood : int {
+    Rage = 0, Pluggnb = 1, Dark = 2, Bright = 3, Dreamy = 4, Gritty = 5
+};
+inline constexpr int kNumSoundMoods = 6;
+
+inline const char* soundTypeName(SoundType t) noexcept
+{
+    static constexpr const char* kNames[kNumSoundTypes] = {
+        "808", "Bass", "Lead", "Pad", "Pluck", "Keys", "Bell", "Texture", "FX"
+    };
+    const int idx = std::clamp(static_cast<int>(t), 0, kNumSoundTypes - 1);
+    return kNames[idx];
+}
+
+inline const char* soundMoodName(SoundMood m) noexcept
+{
+    static constexpr const char* kNames[kNumSoundMoods] = {
+        "Rage", "Pluggnb", "Dark", "Bright", "Dreamy", "Gritty"
+    };
+    const int idx = std::clamp(static_cast<int>(m), 0, kNumSoundMoods - 1);
+    return kNames[idx];
+}
 
 inline juce::String formatHz(float v, int)
 {
     if (v >= 1000.0f)
         return juce::String(v * 0.001f, v >= 10000.0f ? 1 : 2) + " kHz";
     return juce::String(v, v >= 100.0f ? 0 : 1) + " Hz";
+}
+
+inline juce::String formatLfoHz(float v, int)
+{
+    return juce::String(v, v >= 10.0f ? 1 : 2) + " Hz";
 }
 
 inline juce::String formatMs(float v, int)
@@ -178,7 +226,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
         juce::NormalisableRange<float>(-24.0f, 6.0f, 0.05f), -3.0f,
         juce::AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction(formatDb)));
 
-    // --- Stage 2 parameters ---
+    // --- Stage 2 parameters (IDs, ranges, types, and choice lists preserved exactly) ---
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{ ParamID::osc1Table, 2 }, "Osc 1 Table",
         juce::StringArray{
@@ -248,6 +296,55 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
     p.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{ ParamID::qualityMode, 2 }, "Quality Mode",
         juce::StringArray{ "HQ (2x OS)", "Eco (1x)" }, 0));
+
+    // --- Stage 3 parameters (Generate Engine mod + Custom WT + 4 Named Macros) ---
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ ParamID::osc1WtSource, 3 }, "WT Source",
+        juce::StringArray{ "Bank", "Generated" }, 0));
+
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ ParamID::lfo1Shape, 3 }, "LFO Shape",
+        juce::StringArray{ "Sine", "Triangle", "Saw", "Drift" }, 0));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::lfo1Rate, 3 }, "LFO Rate",
+        juce::NormalisableRange<float>(0.05f, 16.0f, 0.01f, 0.35f), 1.50f,
+        juce::AudioParameterFloatAttributes().withLabel("Hz").withStringFromValueFunction(formatLfoHz)));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::lfo1ToWt, 3 }, "LFO -> WT",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(formatSignedPct)));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::lfo1ToCut, 3 }, "LFO -> Cut",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(formatSignedPct)));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::env2ToWt, 3 }, "Env2 -> WT",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(formatSignedPct)));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::macro1, 3 }, "Macro 1",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f,
+        juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(formatPct)));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::macro2, 3 }, "Macro 2",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f,
+        juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(formatPct)));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::macro3, 3 }, "Macro 3",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f,
+        juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(formatPct)));
+
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ ParamID::macro4, 3 }, "Macro 4",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.5f,
+        juce::AudioParameterFloatAttributes().withLabel("%").withStringFromValueFunction(formatPct)));
 
     return { p.begin(), p.end() };
 }

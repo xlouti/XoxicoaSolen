@@ -1,3 +1,10 @@
+## v0.3.0 — Stage 3: GENERATE Engine (Dec 22, 2026)
+- Added offline, rule-based GENERATE engine across 9 types (808, Bass, Lead, Pad, Pluck, Keys, Bell, Texture, FX) and 6 moods (Rage, Pluggnb, Dark, Bright, Dreamy, Gritty) with Brightness, Movement, Complexity, and Weirdness controls.
+- Added procedural band-limited wavetable generator (5 synthesis families) embedded in DAW project state for bit-exact recall.
+- Added silent off-audio-thread candidate renderer & audio scorer (loudness, tuning, clipping, harshness, silence, mud, clicks, low/mid/high playability, mono phase, and 24-dim near-duplicate rejection).
+- Added Mutate, Breed Two Sounds (+ Set B), More Like This, Lockable Sections (OSC/FLT/ENV/MOD/PLAY), 50-step Undo/Redo, History, Favorites, 4 dynamic Named Macros per sound, LFO 1 + Env2->WT modulation, and Drag-Out / Save 48 kHz 24-bit WAV.
+- Full backward compatibility with v0.1.0 and v0.2.0 saved states.
+
 # Changelog
 
 ## v0.2.0 (Stage 2) — 2026-12-22

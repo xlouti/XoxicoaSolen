@@ -11,15 +11,17 @@ inline const juce::Colour inkDark      { 0xFF22201E };
 inline const juce::Colour inkMuted     { 0xFF6B645B };
 inline const juce::Colour terracotta   { 0xFFC85A32 };
 inline const juce::Colour terracottaHi { 0xFFE3784E };
+inline const juce::Colour terracottaLo { 0xFFA44522 };
 inline const juce::Colour scopeBg      { 0xFF1F1E1C };
 inline const juce::Colour scopeGrid    { 0xFF33302C };
 inline const juce::Colour knobBody     { 0xFF2B2825 };
 inline const juce::Colour trackBg      { 0xFFD4CBB9 };
+inline const juce::Colour sageActive   { 0xFF3D6B59 };
 } // namespace Palette
 
 class SolenLookAndFeel : public juce::LookAndFeel_V4 {
 public:
-    SolenLookAndFeel()
+    SolenLookAndFeel() : juce::LookAndFeel_V4(getLightColourScheme())
     {
         setColour(juce::ResizableWindow::backgroundColourId, Palette::bgCream);
         setColour(juce::Label::textColourId, Palette::inkDark);
@@ -36,6 +38,10 @@ public:
         setColour(juce::Slider::textBoxOutlineColourId, Palette::panelBorder.withAlpha(0.75f));
         setColour(juce::TextEditor::textColourId, Palette::inkDark);
         setColour(juce::TextEditor::backgroundColourId, Palette::bgCream);
+        setColour(juce::TextButton::buttonColourId, Palette::bgCream);
+        setColour(juce::TextButton::buttonOnColourId, Palette::terracotta);
+        setColour(juce::TextButton::textColourOffId, Palette::inkDark);
+        setColour(juce::TextButton::textColourOnId, Palette::bgCream);
     }
 
     void drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
@@ -43,36 +49,32 @@ public:
                           juce::Slider& /*slider*/) override
     {
         const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
-                                                   static_cast<float>(width), static_cast<float>(height)).reduced(4.0f);
+                                                   static_cast<float>(width), static_cast<float>(height)).reduced(3.0f);
         const float radius = std::min(bounds.getWidth(), bounds.getHeight()) * 0.5f;
         const auto centre = bounds.getCentre();
-        const float arcRadius = radius - 3.0f;
+        const float arcRadius = std::max(8.0f, radius - 2.5f);
         const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
 
-        // Background track arc
         juce::Path bgArc;
         bgArc.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
         g.setColour(Palette::trackBg);
-        g.strokePath(bgArc, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(bgArc, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // Active terracotta arc
         juce::Path valArc;
         valArc.addCentredArc(centre.x, centre.y, arcRadius, arcRadius, 0.0f, rotaryStartAngle, angle, true);
         g.setColour(Palette::terracotta);
-        g.strokePath(valArc, juce::PathStrokeType(3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(valArc, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // Tactile ceramic-charcoal knob cap
-        const float capR = std::max(8.0f, arcRadius - 6.0f);
+        const float capR = std::max(6.5f, arcRadius - 5.0f);
         g.setColour(Palette::knobBody);
         g.fillEllipse(centre.x - capR, centre.y - capR, capR * 2.0f, capR * 2.0f);
 
         g.setColour(Palette::inkMuted.withAlpha(0.35f));
         g.drawEllipse(centre.x - capR, centre.y - capR, capR * 2.0f, capR * 2.0f, 1.0f);
 
-        // Pointer tick
         juce::Path pointer;
-        const float pLen = capR * 0.62f;
-        pointer.addRoundedRectangle(-1.3f, -capR + 3.0f, 2.6f, pLen, 1.2f);
+        const float pLen = capR * 0.60f;
+        pointer.addRoundedRectangle(-1.2f, -capR + 2.5f, 2.4f, pLen, 1.1f);
         pointer.applyTransform(juce::AffineTransform::rotation(angle).translated(centre.x, centre.y));
         g.setColour(Palette::bgCream);
         g.fillPath(pointer);
@@ -85,19 +87,47 @@ public:
         const auto r = juce::Rectangle<float>(0.5f, 0.5f, static_cast<float>(width) - 1.0f,
                                               static_cast<float>(height) - 1.0f);
         g.setColour(Palette::bgCream);
-        g.fillRoundedRectangle(r, 6.0f);
+        g.fillRoundedRectangle(r, 5.0f);
         g.setColour(box.hasKeyboardFocus(true) ? Palette::terracotta : Palette::panelBorder);
-        g.drawRoundedRectangle(r, 6.0f, 1.2f);
+        g.drawRoundedRectangle(r, 5.0f, 1.1f);
 
-        // Small terracotta chevron
-        const float cx = static_cast<float>(width) - 14.0f;
+        const float cx = static_cast<float>(width) - 11.0f;
         const float cy = static_cast<float>(height) * 0.5f;
         juce::Path p;
-        p.startNewSubPath(cx - 4.0f, cy - 2.0f);
-        p.lineTo(cx, cy + 2.5f);
-        p.lineTo(cx + 4.0f, cy - 2.0f);
+        p.startNewSubPath(cx - 3.5f, cy - 1.8f);
+        p.lineTo(cx, cy + 2.2f);
+        p.lineTo(cx + 3.5f, cy - 1.8f);
         g.setColour(Palette::terracotta);
-        g.strokePath(p, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(p, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    void drawButtonBackground(juce::Graphics& g, juce::Button& button,
+                              const juce::Colour& backgroundColour,
+                              bool isMouseOverButton, bool isButtonDown) override
+    {
+        const auto r = button.getLocalBounds().toFloat().reduced(0.5f);
+        juce::Colour bg = backgroundColour;
+        if (!button.isEnabled())
+            bg = bg.withAlpha(0.45f);
+        else if (isButtonDown)
+            bg = bg.darker(0.12f);
+        else if (isMouseOverButton)
+            bg = bg.brighter(0.06f);
+
+        const float corner = (button.getHeight() >= 44) ? 8.0f : 5.0f;
+        g.setColour(bg);
+        g.fillRoundedRectangle(r, corner);
+
+        const bool isAccent = (backgroundColour == Palette::terracotta || button.getToggleState());
+        g.setColour(isAccent ? Palette::terracottaLo : Palette::panelBorder);
+        g.drawRoundedRectangle(r, corner, isAccent ? 1.3f : 1.0f);
+    }
+
+    juce::Font getTextButtonFont(juce::TextButton& /*button*/, int buttonHeight) override
+    {
+        if (buttonHeight >= 44)
+            return juce::Font(juce::FontOptions(14.5f, juce::Font::bold));
+        return juce::Font(juce::FontOptions(std::clamp(static_cast<float>(buttonHeight) * 0.48f, 9.5f, 11.5f), juce::Font::bold));
     }
 };
 
