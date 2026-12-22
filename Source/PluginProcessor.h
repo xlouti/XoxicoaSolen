@@ -35,7 +35,6 @@ public:
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts_; }
     const solen::ScopeBuffer& getScopeBuffer() const noexcept { return engine_.getScopeBuffer(); }
 
-    // Extra state accessors (for embedded wavetables & deterministic seed in tests/future stages)
     void setExtraState(const solen::ExtraPluginState& s);
     solen::ExtraPluginState getExtraState() const;
 
@@ -48,6 +47,7 @@ private:
     mutable juce::SpinLock extraStateLock_;
     solen::ExtraPluginState extraState_;
 
+    // Stage 1
     std::atomic<float>* pOsc1Wave_ = nullptr;
     std::atomic<float>* pOsc1Detune_ = nullptr;
     std::atomic<float>* pOsc1Level_ = nullptr;
@@ -64,6 +64,22 @@ private:
     std::atomic<float>* pBendRange_ = nullptr;
     std::atomic<float>* pVelSens_ = nullptr;
     std::atomic<float>* pMasterGain_ = nullptr;
+
+    // Stage 2
+    std::atomic<float>* pOsc1Table_ = nullptr;
+    std::atomic<float>* pOsc1WtPos_ = nullptr;
+    std::atomic<float>* pOsc1Unison_ = nullptr;
+    std::atomic<float>* pOsc1Width_ = nullptr;
+    std::atomic<float>* pFltType_ = nullptr;
+    std::atomic<float>* pFltSplitMode_ = nullptr;
+    std::atomic<float>* pFltDrive_ = nullptr;
+    std::atomic<float>* pEnv2Attack_ = nullptr;
+    std::atomic<float>* pEnv2Decay_ = nullptr;
+    std::atomic<float>* pEnv2Sustain_ = nullptr;
+    std::atomic<float>* pEnv2Release_ = nullptr;
+    std::atomic<float>* pPunchAmt_ = nullptr;
+    std::atomic<float>* pPunchDecay_ = nullptr;
+    std::atomic<float>* pQualityMode_ = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(XoxicoaSolenProcessor)
 };

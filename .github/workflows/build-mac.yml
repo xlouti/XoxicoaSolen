@@ -127,7 +127,7 @@ jobs:
           printf '%s\n' \
             "Universal macOS build (arm64 + x86_64) of Xoxicoa Solen ${TAG}, built by GitHub Actions on macos-15-intel." \
             "" \
-            "Stage 1 playable synthesizer foundation: band-limited PolyBLEP oscillator + phase-locked sub, 24 dB/oct ZDF low-pass filter, smooth ADSR, Poly/Mono/Legato overlapping-note glide, pitch bend, velocity, real-time waveform scope, and dynamic FL buffer safety." \
+            "Stage 2 release: band-limited 4096-sample mipmapped wavetable oscillator (8 original tables, 1–7 voice unison, mono-safe lows, HQ 2x OS / Eco 1x), Solen's original Split-Fold Filter (phase-locked clean sub + Wavefold / Tube Clip / Air Smear above cutoff) plus Ladder 24dB & SVF LP/BP/HP, separate Filter Envelope, 808 Punch pitch-drop envelope, and live Wavetable/Filter/Scope displays." \
             "" \
             "Validated on macOS CI with auval (aumu XxSl Xoxi) and pluginval v1.0.4 at strictness level 10." \
             "" \

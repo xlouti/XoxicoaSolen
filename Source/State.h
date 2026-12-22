@@ -1,11 +1,12 @@
 #pragma once
 #include <juce_data_structures/juce_data_structures.h>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace solen {
 
-inline constexpr int kCurrentStateSchemaVersion = 1;
+inline constexpr int kCurrentStateSchemaVersion = 2;
 
 // Forward-compatible embedded wavetable record (persisted inside DAW project state from Stage 1 onward).
 struct EmbeddedWavetable {
@@ -18,6 +19,7 @@ struct EmbeddedWavetable {
 
 struct ExtraPluginState {
     int schemaVersion = kCurrentStateSchemaVersion;
+    int loadedSchemaVersion = kCurrentStateSchemaVersion;
     uint64_t randomSeed = 0x501E4A11C0DE0001ULL;
     bool randomSeedLocked = true;
     std::vector<EmbeddedWavetable> wavetables;
@@ -26,7 +28,7 @@ struct ExtraPluginState {
 inline juce::ValueTree serializeExtraState(const ExtraPluginState& extra)
 {
     juce::ValueTree meta("SolenMeta");
-    meta.setProperty("schemaVersion", extra.schemaVersion, nullptr);
+    meta.setProperty("schemaVersion", kCurrentStateSchemaVersion, nullptr);
     meta.setProperty("randomSeed", static_cast<juce::int64>(extra.randomSeed), nullptr);
     meta.setProperty("randomSeedLocked", extra.randomSeedLocked, nullptr);
 
@@ -51,11 +53,14 @@ inline ExtraPluginState deserializeExtraState(const juce::ValueTree& root)
 {
     ExtraPluginState extra;
     auto meta = root.getChildWithName("SolenMeta");
-    if (!meta.isValid())
+    if (!meta.isValid()) {
+        extra.loadedSchemaVersion = 1;
+        extra.schemaVersion = kCurrentStateSchemaVersion;
         return extra;
+    }
 
     const int ver = static_cast<int>(meta.getProperty("schemaVersion", 1));
-    extra.schemaVersion = ver;
+    extra.loadedSchemaVersion = ver;
     extra.randomSeed = static_cast<uint64_t>(static_cast<juce::int64>(
         meta.getProperty("randomSeed", static_cast<juce::int64>(extra.randomSeed))));
     extra.randomSeedLocked = static_cast<bool>(meta.getProperty("randomSeedLocked", true));
@@ -84,7 +89,6 @@ inline ExtraPluginState deserializeExtraState(const juce::ValueTree& root)
         }
     }
 
-    // Forward migration hook: migrate older schemas up to kCurrentStateSchemaVersion here in later stages.
     extra.schemaVersion = kCurrentStateSchemaVersion;
     return extra;
 }
