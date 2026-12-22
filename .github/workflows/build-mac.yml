@@ -1,0 +1,139 @@
+name: Build Xoxicoa Solen for Mac
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+    paths:
+      - 'Source/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - '.github/workflows/build-mac.yml'
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  mac-universal:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "10.15"
+      PLUGINVAL_VERSION: "v1.0.4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 16.4
+        run: |
+          if [ -d /Applications/Xcode_16.4.app ]; then sudo xcode-select -s /Applications/Xcode_16.4.app; fi
+          xcodebuild -version
+      - name: Configure (universal arm64 + x86_64)
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-mac -G Xcode \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          grep -E '^CMAKE_OSX_DEPLOYMENT_TARGET' build-mac/CMakeCache.txt
+          if ! grep -h MACOSX_DEPLOYMENT_TARGET build-mac/*.xcodeproj/project.pbxproj | grep -q '10.15'; then
+            echo "Xcode project does not set MACOSX_DEPLOYMENT_TARGET to 10.15"
+            exit 1
+          fi
+      - name: Build AU, VST3 and Standalone
+        run: cmake --build build-mac --config Release --parallel 3
+      - name: Sign ad-hoc, verify architectures, minos and weak os_workgroup
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="build-mac/XoxicoaSolen_artefacts/Release"
+          mkdir -p package
+          ditto "$ROOT/AU/Xoxicoa Solen.component" "package/Xoxicoa Solen.component"
+          ditto "$ROOT/VST3/Xoxicoa Solen.vst3" "package/Xoxicoa Solen.vst3"
+          ditto "$ROOT/Standalone/Xoxicoa Solen.app" "package/Xoxicoa Solen.app"
+          for b in "package/Xoxicoa Solen.component" "package/Xoxicoa Solen.vst3" "package/Xoxicoa Solen.app"; do
+            bin="$b/Contents/MacOS/Xoxicoa Solen"
+            python3 cmake/weak_os_workgroup.py "$bin"
+            codesign --force --deep --sign - "$b"
+            lipo "$bin" -verify_arch arm64 x86_64
+            lipo -info "$bin"
+            minos_for() {
+              otool -l -arch "$1" "$2" | awk '
+                $1=="cmd" && ($2=="LC_BUILD_VERSION" || $2=="LC_VERSION_MIN_MACOSX") {show=1; next}
+                show && $1=="minos" {print $2; exit}
+                show && $1=="version" {print $2; exit}
+              '
+            }
+            x86_minos="$(minos_for x86_64 "$bin")"
+            arm_minos="$(minos_for arm64 "$bin")"
+            echo "minos x86_64=${x86_minos} arm64=${arm_minos} ($b)"
+            if [ "${x86_minos}" != "10.15" ]; then
+              echo "FAIL: x86_64 minos is ${x86_minos}, expected 10.15"
+              exit 1
+            fi
+            if nm -arch x86_64 -m "$bin" | grep os_workgroup | grep -v weak; then
+              echo "FAIL: strong os_workgroup import found in $bin"
+              exit 1
+            fi
+          done
+          cp README.md LICENSES.md package/
+          ditto -c -k --sequesterRsrc --keepParent package XoxicoaSolen_mac_universal.zip
+      - name: Validate AU with auval (required)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          ditto "package/Xoxicoa Solen.component" ~/Library/Audio/Plug-Ins/Components/"Xoxicoa Solen.component"
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumu XxSl Xoxi
+      - name: Validate VST3 with pluginval strictness 10 (required)
+        run: |
+          set -euo pipefail
+          curl -fL "https://github.com/Tracktion/pluginval/releases/download/${PLUGINVAL_VERSION}/pluginval_macOS.zip" -o /tmp/pluginval_macOS.zip
+          ditto -xk /tmp/pluginval_macOS.zip /tmp/pluginval
+          /tmp/pluginval/pluginval.app/Contents/MacOS/pluginval \
+            --strictness-level 10 \
+            --validate-in-process \
+            --timeout-ms 120000 \
+            --validate "package/Xoxicoa Solen.vst3"
+      - name: Package release zip (VST3 + AU only, small download)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf relpkg && mkdir relpkg
+          ditto "package/Xoxicoa Solen.vst3" "relpkg/Xoxicoa Solen.vst3"
+          ditto "package/Xoxicoa Solen.component" "relpkg/Xoxicoa Solen.component"
+          (cd relpkg && zip -qry ../XoxicoaSolen_mac_vst3_au.zip "Xoxicoa Solen.vst3" "Xoxicoa Solen.component")
+          ls -l XoxicoaSolen_mac_vst3_au.zip
+          unzip -l XoxicoaSolen_mac_vst3_au.zip | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XoxicoaSolen_mac_universal
+          path: |
+            XoxicoaSolen_mac_universal.zip
+            XoxicoaSolen_mac_vst3_au.zip
+          retention-days: 30
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: mac-universal
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: XoxicoaSolen_mac_universal
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            "Universal macOS build (arm64 + x86_64) of Xoxicoa Solen ${TAG}, built by GitHub Actions on macos-15-intel." \
+            "" \
+            "Stage 1 playable synthesizer foundation: band-limited PolyBLEP oscillator + phase-locked sub, 24 dB/oct ZDF low-pass filter, smooth ADSR, Poly/Mono/Legato overlapping-note glide, pitch bend, velocity, real-time waveform scope, and dynamic FL buffer safety." \
+            "" \
+            "Validated on macOS CI with auval (aumu XxSl Xoxi) and pluginval v1.0.4 at strictness level 10." \
+            "" \
+            "XoxicoaSolen_mac_vst3_au.zip has Xoxicoa Solen.vst3 and Xoxicoa Solen.component. XoxicoaSolen_mac_universal.zip also has the Standalone app." \
+            "" \
+            "Minimum macOS 10.15 (x86_64 slice minos 10.15, arm64 11.0). The _os_workgroup imports are weak for Catalina. Ad-hoc signed." \
+            > notes.md
+          gh release create "$TAG" XoxicoaSolen_mac_vst3_au.zip XoxicoaSolen_mac_universal.zip \
+            --repo "$GITHUB_REPOSITORY" --title "Xoxicoa Solen $TAG" --notes-file notes.md
