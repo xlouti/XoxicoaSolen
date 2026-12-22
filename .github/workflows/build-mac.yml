@@ -67,7 +67,7 @@ jobs:
               echo "FAIL: x86_64 minos is ${x86_minos}, expected 10.15"
               exit 1
             fi
-            if nm -arch x86_64 -m "$bin" | grep os_workgroup | grep -v weak; then
+            if nm -u -arch x86_64 -m "$bin" | grep _os_workgroup | grep -v weak; then
               echo "FAIL: strong os_workgroup import found in $bin"
               exit 1
             fi
