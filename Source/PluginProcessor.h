@@ -134,6 +134,12 @@ public:
     void loadPrevFactoryPreset();
     bool isFactoryPresetFavorite(int index) const;
     void toggleFactoryPresetFavorite(int index);
+
+    // Stage 6: Persistent factory preset favorites (atomic JSON in userApplicationDataDirectory/Xoxicoa/Solen/favorites.json)
+    static void setFavoritesFileOverride(const juce::File& file);
+    static juce::File getFavoritesFile();
+    void loadPersistentFavorites();
+    bool savePersistentFavorites() const;
     bool saveUserPresetToFile(const juce::File& file);
     bool loadUserPresetFromFile(const juce::File& file);
     juce::String getActiveEngineSummary() const;

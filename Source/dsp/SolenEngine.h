@@ -7,6 +7,7 @@
 #include "ModMatrix.h"
 #include "OscillatorModes.h"
 #include "EffectsRack.h"
+#include "FastMath.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
 #include <array>
@@ -190,9 +191,13 @@ public:
                 return 0.0f;
 
             case Stage::Attack: {
-                const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(0.5f, attackMs)));
-                const float coeff = 1.0f - std::exp(-3.8f / samples);
-                value_ += (1.02f - value_) * coeff;
+                if (attackMs != lastAttMs_ || sr != lastSr_) {
+                    lastAttMs_ = attackMs;
+                    lastSr_ = sr;
+                    const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(0.5f, attackMs)));
+                    attCoeff_ = 1.0f - std::exp(-3.8f / samples);
+                }
+                value_ += (1.02f - value_) * attCoeff_;
                 if (value_ >= 1.0f) {
                     value_ = 1.0f;
                     stage_ = Stage::Decay;
@@ -201,9 +206,13 @@ public:
             }
 
             case Stage::Decay: {
-                const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(5.0f, decayMs)));
-                const float coeff = 1.0f - std::exp(-5.0f / samples);
-                value_ += (sus - value_) * coeff;
+                if (decayMs != lastDecMs_ || sr != lastSr_) {
+                    lastDecMs_ = decayMs;
+                    lastSr_ = sr;
+                    const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(5.0f, decayMs)));
+                    decCoeff_ = 1.0f - std::exp(-5.0f / samples);
+                }
+                value_ += (sus - value_) * decCoeff_;
                 if (std::abs(value_ - sus) < 1.0e-4f) {
                     value_ = sus;
                     stage_ = Stage::Sustain;
@@ -216,9 +225,13 @@ public:
                 return value_;
 
             case Stage::Release: {
-                const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(5.0f, releaseMs)));
-                const float coeff = 1.0f - std::exp(-6.0f / samples);
-                value_ += (0.0f - value_) * coeff;
+                if (releaseMs != lastRelMs_ || sr != lastSr_) {
+                    lastRelMs_ = releaseMs;
+                    lastSr_ = sr;
+                    const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(5.0f, releaseMs)));
+                    relCoeff_ = 1.0f - std::exp(-6.0f / samples);
+                }
+                value_ += (0.0f - value_) * relCoeff_;
                 if (value_ < 1.0e-5f) {
                     value_ = 0.0f;
                     stage_ = Stage::Idle;
@@ -232,6 +245,10 @@ public:
 private:
     Stage stage_ = Stage::Idle;
     float value_ = 0.0f;
+    double lastSr_ = 0.0;
+    float lastAttMs_ = -1.0f, attCoeff_ = 0.0f;
+    float lastDecMs_ = -1.0f, decCoeff_ = 0.0f;
+    float lastRelMs_ = -1.0f, relCoeff_ = 0.0f;
 };
 
 // Fast exponential pitch punch envelope for 808 knock & transient snap.
@@ -246,15 +263,22 @@ public:
             value_ = 0.0f;
             return 0.0f;
         }
-        const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(4.0f, decayMs)));
-        const float mult = std::exp(-5.5f / samples);
+        if (decayMs != lastDecMs_ || sr != lastSr_) {
+            lastDecMs_ = decayMs;
+            lastSr_ = sr;
+            const float samples = std::max(1.0f, static_cast<float>(sr * 0.001 * std::max(4.0f, decayMs)));
+            mult_ = std::exp(-5.5f / samples);
+        }
         const float out = value_;
-        value_ *= mult;
+        value_ *= mult_;
         return out;
     }
 
 private:
     float value_ = 0.0f;
+    double lastSr_ = 0.0;
+    float lastDecMs_ = -1.0f;
+    float mult_ = 0.99f;
 };
 
 // Lightweight per-voice LFO (Sine, Triangle, Saw, Smooth Drift).
@@ -280,7 +304,7 @@ public:
 
         const float p = static_cast<float>(phase_);
         switch (shape) {
-            case 0: return std::sin(p * 6.283185307f);
+            case 0: return FastSinLUT::instance().sinPhase(phase_);
             case 1: return 1.0f - 4.0f * std::abs(p - 0.5f);
             case 2: return 2.0f * p - 1.0f;
             case 3:
@@ -487,30 +511,44 @@ public:
             }
         }
 
-        // Pitch glide
+        // Pitch glide (cached coeff)
         if (std::abs(targetPitchNote_ - currentPitchNote_) > 1.0e-5) {
             if (p.glideMs <= 0.1f) {
                 currentPitchNote_ = targetPitchNote_;
             } else {
-                const double tau = sr * 0.001 * static_cast<double>(p.glideMs) * 0.25;
-                const double coeff = 1.0 - std::exp(-1.0 / std::max(1.0, tau));
-                currentPitchNote_ += (targetPitchNote_ - currentPitchNote_) * coeff;
+                if (p.glideMs != lastGlideMs_ || sr != lastGlideSr_) {
+                    lastGlideMs_ = p.glideMs;
+                    lastGlideSr_ = sr;
+                    const double tau = sr * 0.001 * static_cast<double>(p.glideMs) * 0.25;
+                    glideCoeff_ = 1.0 - std::exp(-1.0 / std::max(1.0, tau));
+                }
+                currentPitchNote_ += (targetPitchNote_ - currentPitchNote_) * glideCoeff_;
             }
         }
 
         const double notePitch = currentPitchNote_
                                + static_cast<double>(pitchBendSemitones)
                                + static_cast<double>(punchVal * punchAmtSt);
-        const double baseFreq = tuning.noteToHz(notePitch);
+        if (notePitch != lastNotePitch_ || &tuning != lastTuningPtr_) {
+            lastNotePitch_ = notePitch;
+            lastTuningPtr_ = &tuning;
+            cachedBaseFreq_ = tuning.noteToHz(notePitch);
+        }
+        const double baseFreq = cachedBaseFreq_;
 
         // --- Oscillator 1 ---
         const float effOsc1Level = std::clamp(osc1Level + modOff.get(ModDest::Osc1Level), 0.0f, 1.5f);
         const float effOsc1Det = std::clamp(detuneCents + modOff.get(ModDest::Osc1Detune) * 30.0f, 0.0f, 50.0f);
         const float modWtPos = std::clamp(wtPos + lfo1Val * lfo1ToWt * 0.5f + fltVal * env2ToWt + modOff.get(ModDest::Osc1WtPos), 0.0f, 1.0f);
         const double osc1PitchShift = static_cast<double>(p.osc1Semi) + static_cast<double>(modOff.get(ModDest::Osc1Pitch) * 24.0f);
-        const double osc1Freq = (std::abs(osc1PitchShift) > 1.0e-5)
-                              ? baseFreq * std::pow(2.0, osc1PitchShift / 12.0)
-                              : baseFreq;
+        double osc1Freq = baseFreq;
+        if (std::abs(osc1PitchShift) > 1.0e-5) {
+            if (osc1PitchShift != lastOsc1Pitch_) {
+                lastOsc1Pitch_ = osc1PitchShift;
+                cachedOsc1Ratio_ = std::pow(2.0, osc1PitchShift / 12.0);
+            }
+            osc1Freq = baseFreq * cachedOsc1Ratio_;
+        }
         const bool useCustom = (p.osc1WtSource == 1 && customWt != nullptr && customWt->valid);
 
         float oscL = 0.0f;
@@ -534,9 +572,15 @@ public:
                 oscL = s;
                 oscR = s;
             } else if (unison == 2) {
-                const double detRatio = std::pow(2.0, static_cast<double>(effOsc1Det) / 1200.0);
-                const double dt0 = std::min(osc1Freq * detRatio, sr * 0.45) / sr;
-                const double dt1 = std::min(osc1Freq / detRatio, sr * 0.45) / sr;
+                if (effOsc1Det != lastUni2Det_) {
+                    lastUni2Det_ = effOsc1Det;
+                    cachedUni2Ratio_ = std::pow(2.0, static_cast<double>(effOsc1Det) / 1200.0);
+                    cachedUni2InvRatio_ = 1.0 / cachedUni2Ratio_;
+                }
+                const double invSr = 1.0 / sr;
+                const double maxF = sr * 0.45;
+                const double dt0 = std::min(osc1Freq * cachedUni2Ratio_, maxF) * invSr;
+                const double dt1 = std::min(osc1Freq * cachedUni2InvRatio_, maxF) * invSr;
                 const float s0 = sampleOsc(phases_[0], dt0);
                 const float s1 = sampleOsc(phases_[1], dt1);
                 phases_[0] += dt0; if (phases_[0] >= 1.0) phases_[0] -= 1.0;
@@ -547,27 +591,36 @@ public:
                 oscL = mid + side;
                 oscR = mid - side;
             } else {
-                static constexpr std::array<float, kMaxUnison> kOffsets = {
-                    0.0f, -1.0f, 1.0f, -0.58f, 0.58f, -0.29f, 0.29f
-                };
-                const float norm = 1.0f / std::sqrt(static_cast<float>(unison));
+                if (unison != lastUniN_ || effOsc1Det != lastUniNDet_ || width != lastUniNWidth_) {
+                    lastUniN_ = unison;
+                    lastUniNDet_ = effOsc1Det;
+                    lastUniNWidth_ = width;
+                    static constexpr std::array<float, kMaxUnison> kOffsets = {
+                        0.0f, -1.0f, 1.0f, -0.58f, 0.58f, -0.29f, 0.29f
+                    };
+                    const float normScale = (1.0f / std::sqrt(static_cast<float>(unison))) * 1.35f;
+                    for (int u = 0; u < unison; ++u) {
+                        const float off = kOffsets[static_cast<size_t>(u)];
+                        uniNRatio_[static_cast<size_t>(u)] = std::pow(2.0, static_cast<double>(off * effOsc1Det) / 1200.0);
+                        const float pan = std::clamp(off * width, -1.0f, 1.0f);
+                        uniNGainL_[static_cast<size_t>(u)] = std::sqrt(0.5f * (1.0f - pan)) * normScale;
+                        uniNGainR_[static_cast<size_t>(u)] = std::sqrt(0.5f * (1.0f + pan)) * normScale;
+                    }
+                }
+                const double invSr = 1.0 / sr;
+                const double maxF = sr * 0.45;
                 float sumL = 0.0f, sumR = 0.0f;
                 for (int u = 0; u < unison; ++u) {
-                    const float off = kOffsets[static_cast<size_t>(u)];
-                    const double cents = static_cast<double>(off * effOsc1Det);
-                    const double dt = std::min(osc1Freq * std::pow(2.0, cents / 1200.0), sr * 0.45) / sr;
+                    const double dt = std::min(osc1Freq * uniNRatio_[static_cast<size_t>(u)], maxF) * invSr;
                     const float s = sampleOsc(phases_[static_cast<size_t>(u)], dt);
                     phases_[static_cast<size_t>(u)] += dt;
                     if (phases_[static_cast<size_t>(u)] >= 1.0) phases_[static_cast<size_t>(u)] -= 1.0;
 
-                    const float pan = std::clamp(off * width, -1.0f, 1.0f);
-                    const float gL = std::sqrt(0.5f * (1.0f - pan));
-                    const float gR = std::sqrt(0.5f * (1.0f + pan));
-                    sumL += s * gL;
-                    sumR += s * gR;
+                    sumL += s * uniNGainL_[static_cast<size_t>(u)];
+                    sumR += s * uniNGainR_[static_cast<size_t>(u)];
                 }
-                oscL = sumL * norm * 1.35f;
-                oscR = sumR * norm * 1.35f;
+                oscL = sumL;
+                oscR = sumR;
             }
         } else {
             // Stage 4 Osc 1 Modes: FM, Granular, Sample, Physical Modeling
@@ -580,10 +633,13 @@ public:
 
         // Mono-low side high-pass below ~130 Hz so unison stereo spread never washes out bass/808
         if (width > 0.01f && (p.osc1Unison >= 3 || p.osc1Mode != 0)) {
+            if (sr != lastSideSr_) {
+                lastSideSr_ = sr;
+                sideLpAlpha_ = 1.0f - std::exp(-6.2831853f * 130.0f / static_cast<float>(sr));
+            }
             const float mid = 0.5f * (oscL + oscR);
             const float side = 0.5f * (oscL - oscR);
-            const float alpha = 1.0f - std::exp(-6.2831853f * 130.0f / static_cast<float>(sr));
-            sideLpState_ += alpha * (side - sideLpState_);
+            sideLpState_ += sideLpAlpha_ * (side - sideLpState_);
             const float cleanSide = side - sideLpState_;
             oscL = mid + cleanSide;
             oscR = mid - cleanSide;
@@ -596,7 +652,14 @@ public:
         const float effOsc2Level = std::clamp(p.osc2Level + modOff.get(ModDest::Osc2Level), 0.0f, 1.5f);
         if (effOsc2Level > 0.0005f) {
             const double osc2Pitch = static_cast<double>(p.osc2Semi) + static_cast<double>(modOff.get(ModDest::Osc2Pitch) * 24.0f);
-            const double osc2Freq = baseFreq * std::pow(2.0, osc2Pitch / 12.0);
+            double osc2Freq = baseFreq;
+            if (std::abs(osc2Pitch) > 1.0e-5) {
+                if (osc2Pitch != lastOsc2Pitch_) {
+                    lastOsc2Pitch_ = osc2Pitch;
+                    cachedOsc2Ratio_ = std::pow(2.0, osc2Pitch / 12.0);
+                }
+                osc2Freq = baseFreq * cachedOsc2Ratio_;
+            }
             const float pos2 = std::clamp(p.osc2WtPos + modOff.get(ModDest::Osc2WtPos), 0.0f, 1.0f);
             const int uni2 = (p.qualityMode == 1) ? std::min(p.osc2Unison, 2) : p.osc2Unison;
             float o2L = 0.0f, o2R = 0.0f;
@@ -612,7 +675,14 @@ public:
         const float effOsc3Level = std::clamp(p.osc3Level + modOff.get(ModDest::Osc3Level), 0.0f, 1.5f);
         if (effOsc3Level > 0.0005f) {
             const double osc3Pitch = static_cast<double>(p.osc3Semi) + static_cast<double>(modOff.get(ModDest::Osc3Pitch) * 24.0f);
-            const double osc3Freq = baseFreq * std::pow(2.0, osc3Pitch / 12.0);
+            double osc3Freq = baseFreq;
+            if (std::abs(osc3Pitch) > 1.0e-5) {
+                if (osc3Pitch != lastOsc3Pitch_) {
+                    lastOsc3Pitch_ = osc3Pitch;
+                    cachedOsc3Ratio_ = std::pow(2.0, osc3Pitch / 12.0);
+                }
+                osc3Freq = baseFreq * cachedOsc3Ratio_;
+            }
             const float pos3 = std::clamp(p.osc3WtPos + modOff.get(ModDest::Osc3WtPos), 0.0f, 1.0f);
             const int uni3 = (p.qualityMode == 1) ? std::min(p.osc3Unison, 2) : p.osc3Unison;
             float o3L = 0.0f, o3R = 0.0f;
@@ -636,27 +706,36 @@ public:
         // --- Phase-locked mono Sub (-1 octave sine) ---
         const float effSubLevel = std::clamp(subLevel + modOff.get(ModDest::SubLevel), 0.0f, 1.5f);
         const double subDt = std::min(baseFreq * 0.5, sr * 0.45) / sr;
-        const float subSample = std::sin(static_cast<float>(phaseSub_ * 6.283185307179586));
+        if (effSubLevel > 1.0e-5f) {
+            const float subSample = FastSinLUT::instance().sinPhase(phaseSub_) * effSubLevel;
+            sigL += subSample;
+            sigR += subSample;
+        }
         phaseSub_ += subDt;
         if (phaseSub_ >= 1.0) phaseSub_ -= 1.0;
 
-        sigL += subSample * effSubLevel;
-        sigR += subSample * effSubLevel;
-
-        // --- Filter ---
+        // --- Filter (shared g across L/R and 2x OS sub-samples, cached when cutoff steady) ---
         const float totalCutOct = envAmt * fltVal * 4.0f
                                 + lfo1ToCut * lfo1Val * 3.2f
                                 + modOff.get(ModDest::FilterCutoff) * 4.5f;
-        const float effCut = std::clamp(cutoffHz * std::pow(2.0f, totalCutOct), 20.0f, 20000.0f);
+        const float effCut = (std::abs(totalCutOct) > 1.0e-6f)
+                           ? std::clamp(cutoffHz * fastExp2f(totalCutOct), 20.0f, 20000.0f)
+                           : std::clamp(cutoffHz, 20.0f, 20000.0f);
         const float effReso = std::clamp(reso + modOff.get(ModDest::FilterReso) * 0.75f, 0.0f, 0.90f);
         const float effDrive = std::clamp(drive + modOff.get(ModDest::FilterDrive) * 0.85f, 0.0f, 1.0f);
 
         const auto fType = static_cast<FilterType>(std::clamp(p.fltType, 0, 4));
         const auto sMode = static_cast<SplitMode>(std::clamp(p.fltSplitMode, 0, 2));
         const bool oversample2x = (p.qualityMode == 0);
+        const double srEff = oversample2x ? (sr * 2.0) : sr;
+        if (std::abs(effCut - lastFilterFc_) > 0.005f || srEff != lastFilterSr_) {
+            lastFilterFc_ = effCut;
+            lastFilterSr_ = srEff;
+            cachedFilterG_ = SolenFilterChannel::computeG(effCut, srEff);
+        }
 
-        float fL = filterL_.process(sigL, effCut, effReso, effDrive, fType, sMode, sr, oversample2x, -1.0f);
-        float fR = filterR_.process(sigR, effCut, effReso, effDrive, fType, sMode, sr, oversample2x, +1.0f);
+        float fL = filterL_.processWithG(sigL, cachedFilterG_, effReso, effDrive, fType, sMode, sr, oversample2x, -1.0f);
+        float fR = filterR_.processWithG(sigR, cachedFilterG_, effReso, effDrive, fType, sMode, sr, oversample2x, +1.0f);
 
         // Voice pan modulation
         const float panMod = std::clamp(modOff.get(ModDest::Pan), -1.0f, 1.0f);
@@ -723,11 +802,40 @@ private:
 
     uint32_t voiceRng_ = 0x12345678u;
     float voiceRandVal_ = 0.0f;
+
+    // Stage 6 per-voice math caches (zero audio-thread allocations)
+    double lastGlideSr_ = 0.0;
+    float lastGlideMs_ = -1.0f;
+    double glideCoeff_ = 1.0;
+
+    double lastNotePitch_ = -1.0e9;
+    const MicrotuningTable* lastTuningPtr_ = nullptr;
+    double cachedBaseFreq_ = 440.0;
+
+    double lastOsc1Pitch_ = 0.0, cachedOsc1Ratio_ = 1.0;
+    double lastOsc2Pitch_ = 0.0, cachedOsc2Ratio_ = 1.0;
+    double lastOsc3Pitch_ = 0.0, cachedOsc3Ratio_ = 1.0;
+
+    float lastUni2Det_ = -999.0f;
+    double cachedUni2Ratio_ = 1.0, cachedUni2InvRatio_ = 1.0;
+
+    int lastUniN_ = -1;
+    float lastUniNDet_ = -999.0f, lastUniNWidth_ = -999.0f;
+    std::array<double, kMaxUnison> uniNRatio_{};
+    std::array<float, kMaxUnison> uniNGainL_{};
+    std::array<float, kMaxUnison> uniNGainR_{};
+
+    double lastSideSr_ = 0.0;
+    float sideLpAlpha_ = 0.0f;
+
+    double lastFilterSr_ = 0.0;
+    float lastFilterFc_ = -1.0f;
+    float cachedFilterG_ = 0.1f;
 };
 
 class SolenEngine {
 public:
-    static constexpr int kMaxVoices = 12;
+    static constexpr int kMaxVoices = 16;
 
     SolenEngine()
     {
@@ -939,7 +1047,7 @@ public:
                             continue;
                         const float amt = delta * rt.depth;
                         switch (rt.target) {
-                            case MacroTarget::CutoffOct:    cutoff *= std::pow(2.0f, amt); break;
+                            case MacroTarget::CutoffOct:    cutoff *= fastExp2f(amt); break;
                             case MacroTarget::WtPos:        wtPos += amt; break;
                             case MacroTarget::Drive:        drive += amt; break;
                             case MacroTarget::Reso:         reso += amt; break;
@@ -948,12 +1056,12 @@ public:
                             case MacroTarget::SubLevel:     subLvl += amt; break;
                             case MacroTarget::PunchAmt:     punchAmt += amt; break;
                             case MacroTarget::EnvAmt:       envAmt += amt; break;
-                            case MacroTarget::LfoRate:      lfo1Rate *= std::pow(2.0f, amt); break;
+                            case MacroTarget::LfoRate:      lfo1Rate *= fastExp2f(amt); break;
                             case MacroTarget::LfoToWt:      lfoToWt += amt; break;
                             case MacroTarget::LfoToCut:     lfoToCut += amt; break;
                             case MacroTarget::Env2ToWt:     env2ToWt += amt; break;
-                            case MacroTarget::Env1DecayMul: env1Dec *= std::pow(2.0f, amt); break;
-                            case MacroTarget::Env1RelMul:   env1Rel *= std::pow(2.0f, amt); break;
+                            case MacroTarget::Env1DecayMul: env1Dec *= fastExp2f(amt); break;
+                            case MacroTarget::Env1RelMul:   env1Rel *= fastExp2f(amt); break;
                             case MacroTarget::None:
                             default: break;
                         }

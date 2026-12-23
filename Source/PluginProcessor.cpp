@@ -124,6 +124,7 @@ XoxicoaSolenProcessor::XoxicoaSolenProcessor()
     const auto nowNs = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
     seedCounter_.store(nowNs ^ reinterpret_cast<uintptr_t>(this) ^ 0x501E300012345678ULL, std::memory_order_relaxed);
 
+    loadPersistentFavorites();
     publishRuntimePatchData(extraState_);
     workerThread_ = std::thread([this]() { workerLoop(); });
 }
@@ -806,8 +807,11 @@ void XoxicoaSolenProcessor::toggleFavoriteCurrent()
     setExtraState(extra);
     const int curIdx = currentFactoryPresetIndex_.load(std::memory_order_acquire);
     if (curIdx >= 0 && curIdx < solen::FactoryPresetBank::kNumPresets) {
-        std::lock_guard<std::mutex> lk(libraryMutex_);
-        factoryFavorites_[static_cast<size_t>(curIdx)] = extra.isFavorite;
+        {
+            std::lock_guard<std::mutex> lk(libraryMutex_);
+            factoryFavorites_[static_cast<size_t>(curIdx)] = extra.isFavorite;
+        }
+        savePersistentFavorites();
     }
 
     if (extra.isFavorite) {
@@ -1283,6 +1287,127 @@ bool XoxicoaSolenProcessor::isFactoryPresetFavorite(int index) const
     return factoryFavorites_[static_cast<size_t>(index)];
 }
 
+namespace {
+std::mutex& favoritesFileMutex()
+{
+    static std::mutex m;
+    return m;
+}
+juce::File& favoritesFileOverrideRef()
+{
+    static juce::File f;
+    return f;
+}
+} // namespace
+
+void XoxicoaSolenProcessor::setFavoritesFileOverride(const juce::File& file)
+{
+    std::lock_guard<std::mutex> lk(favoritesFileMutex());
+    favoritesFileOverrideRef() = file;
+}
+
+juce::File XoxicoaSolenProcessor::getFavoritesFile()
+{
+    std::lock_guard<std::mutex> lk(favoritesFileMutex());
+    if (favoritesFileOverrideRef() != juce::File())
+        return favoritesFileOverrideRef();
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("Xoxicoa")
+        .getChildFile("Solen")
+        .getChildFile("favorites.json");
+}
+
+void XoxicoaSolenProcessor::loadPersistentFavorites()
+{
+    const juce::File file = getFavoritesFile();
+    if (!file.existsAsFile()) return;
+
+    const juce::String jsonText = file.loadFileAsString();
+    if (jsonText.isEmpty()) return;
+
+    const juce::var parsed = juce::JSON::parse(jsonText);
+    if (!parsed.isObject()) return;
+
+    const auto* arr = parsed.getProperty("factoryFavorites", juce::var()).getArray();
+    if (arr == nullptr) return;
+
+    const auto& bank = solen::FactoryPresetBank::instance();
+    std::array<bool, solen::FactoryPresetBank::kNumPresets> loaded{};
+    for (const auto& item : *arr) {
+        int idx = -1;
+        juce::String name;
+        if (item.isInt() || item.isInt64()) {
+            idx = static_cast<int>(item);
+        } else if (item.isObject()) {
+            if (item.hasProperty("index"))
+                idx = static_cast<int>(item.getProperty("index", -1));
+            name = item.getProperty("name", "").toString();
+        }
+        if (idx >= 0 && idx < bank.size()) {
+            if (name.isEmpty() || bank.meta(idx).name == name) {
+                loaded[static_cast<size_t>(idx)] = true;
+                continue;
+            }
+        }
+        if (name.isNotEmpty()) {
+            for (int i = 0; i < bank.size(); ++i) {
+                if (bank.meta(i).name == name) {
+                    loaded[static_cast<size_t>(i)] = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    std::lock_guard<std::mutex> lk(libraryMutex_);
+    factoryFavorites_ = loaded;
+}
+
+bool XoxicoaSolenProcessor::savePersistentFavorites() const
+{
+    std::array<bool, solen::FactoryPresetBank::kNumPresets> snapshot{};
+    {
+        std::lock_guard<std::mutex> lk(libraryMutex_);
+        snapshot = factoryFavorites_;
+    }
+
+    const juce::File file = getFavoritesFile();
+    if (file == juce::File()) return false;
+    const juce::File parent = file.getParentDirectory();
+    if (!parent.exists()) {
+        if (!parent.createDirectory().wasOk())
+            return false;
+    }
+
+    const auto& bank = solen::FactoryPresetBank::instance();
+    juce::Array<juce::var> favArr;
+    for (int i = 0; i < bank.size(); ++i) {
+        if (snapshot[static_cast<size_t>(i)]) {
+            auto* obj = new juce::DynamicObject();
+            obj->setProperty("index", i);
+            obj->setProperty("name", bank.meta(i).name);
+            favArr.add(juce::var(obj));
+        }
+    }
+
+    auto* root = new juce::DynamicObject();
+    root->setProperty("version", 1);
+    root->setProperty("factoryFavorites", favArr);
+    const juce::String text = juce::JSON::toString(juce::var(root), false);
+
+    // Atomic write via sibling temp file + moveFileTo (safe across concurrent instances)
+    std::lock_guard<std::mutex> lk(favoritesFileMutex());
+    const juce::File tmp = parent.getChildFile(
+        file.getFileName() + ".tmp." + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64()));
+    if (!tmp.replaceWithText(text))
+        return false;
+    if (!tmp.moveFileTo(file)) {
+        tmp.deleteFile();
+        return file.replaceWithText(text);
+    }
+    return true;
+}
+
 void XoxicoaSolenProcessor::toggleFactoryPresetFavorite(int index)
 {
     if (index < 0 || index >= solen::FactoryPresetBank::kNumPresets) return;
@@ -1292,6 +1417,7 @@ void XoxicoaSolenProcessor::toggleFactoryPresetFavorite(int index)
         factoryFavorites_[static_cast<size_t>(index)] = !factoryFavorites_[static_cast<size_t>(index)];
         nowFav = factoryFavorites_[static_cast<size_t>(index)];
     }
+    savePersistentFavorites();
     if (currentFactoryPresetIndex_.load(std::memory_order_acquire) == index) {
         auto extra = getExtraState();
         extra.isFavorite = nowFav;

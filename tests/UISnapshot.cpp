@@ -24,7 +24,7 @@ static bool renderTab(XoxicoaSolenEditor& ed, int tab, const juce::File& outFile
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
-    const juce::File outDir(argc > 1 ? argv[1] : "/workspace/plugin/solen-delivery/stage5");
+    const juce::File outDir(argc > 1 ? argv[1] : "/workspace/plugin/solen-delivery/stage6");
 
     XoxicoaSolenProcessor proc;
     // Load a standout Rage Lead preset ("Glokk Fang Saw", index 36) with active FX & modulation
@@ -46,10 +46,10 @@ int main(int argc, char** argv)
     ed->setSize(1060, 740);
 
     bool ok = true;
-    ok &= renderTab(*ed, 0, outDir.getChildFile("Xoxicoa_Solen_v0.5.0_UI.png"));
-    ok &= renderTab(*ed, 1, outDir.getChildFile("Xoxicoa_Solen_v0.5.0_Tab_WaveEdit.png"));
-    ok &= renderTab(*ed, 2, outDir.getChildFile("Xoxicoa_Solen_v0.5.0_Tab_Mod.png"));
-    ok &= renderTab(*ed, 3, outDir.getChildFile("Xoxicoa_Solen_v0.5.0_Tab_FX.png"));
-    ok &= renderTab(*ed, 4, outDir.getChildFile("Xoxicoa_Solen_v0.5.0_Tab_Presets.png"));
+    ok &= renderTab(*ed, 0, outDir.getChildFile("Xoxicoa_Solen_v1.0.0_UI.png"));
+    ok &= renderTab(*ed, 1, outDir.getChildFile("Xoxicoa_Solen_v1.0.0_Tab_WaveEdit.png"));
+    ok &= renderTab(*ed, 2, outDir.getChildFile("Xoxicoa_Solen_v1.0.0_Tab_Mod.png"));
+    ok &= renderTab(*ed, 3, outDir.getChildFile("Xoxicoa_Solen_v1.0.0_Tab_FX.png"));
+    ok &= renderTab(*ed, 4, outDir.getChildFile("Xoxicoa_Solen_v1.0.0_Tab_Presets.png"));
     return ok ? 0 : 1;
 }

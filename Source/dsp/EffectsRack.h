@@ -1,5 +1,6 @@
 #pragma once
 #include "ModMatrix.h"
+#include "FastMath.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -279,9 +280,9 @@ private:
             const float d = x * drive;
             switch (p.distType) {
                 case 1: return std::clamp(d, -1.0f, 1.0f);
-                case 2: return std::sin(std::clamp(d, -8.0f, 8.0f));
+                case 2: return FastSinLUT::instance().sinRad(std::clamp(d, -8.0f, 8.0f));
                 case 0:
-                default: return std::tanh(d);
+                default: return fastTanhf(d);
             }
         };
 
@@ -305,7 +306,7 @@ private:
         const double baseDelay = sr_ * 0.014;
         const double modAmp = sr_ * 0.009 * std::clamp(static_cast<double>(p.chorusDepth), 0.0, 1.0);
         const float mix = std::clamp(p.chorusMix, 0.0f, 1.0f);
-        constexpr double twoPi = 6.283185307179586;
+        const auto& lut = FastSinLUT::instance();
 
         for (int i = 0; i < n; ++i) {
             const float inL = chL[i];
@@ -314,8 +315,8 @@ private:
             chorusBufL_[static_cast<size_t>(chorusWrite_)] = inL;
             chorusBufR_[static_cast<size_t>(chorusWrite_)] = inR;
 
-            const double dL = baseDelay + modAmp * std::sin(twoPi * chorusPhase_);
-            const double dR = baseDelay + modAmp * std::cos(twoPi * chorusPhase_);
+            const double dL = baseDelay + modAmp * static_cast<double>(lut.sinPhase(chorusPhase_));
+            const double dR = baseDelay + modAmp * static_cast<double>(lut.cosPhase(chorusPhase_));
 
             const float wL = readLinear(chorusBufL_, chorusLen_, static_cast<double>(chorusWrite_) - dL);
             const float wR = readLinear(chorusBufR_, chorusLen_, static_cast<double>(chorusWrite_) - dR);
@@ -336,16 +337,18 @@ private:
         const float depth = std::clamp(p.phaserDepth, 0.0f, 1.0f);
         const float fb = std::clamp(p.phaserFeedback, 0.0f, 0.85f);
         const float mix = std::clamp(p.phaserMix, 0.0f, 1.0f);
-        constexpr double twoPi = 6.283185307179586;
+        const auto& lut = FastSinLUT::instance();
+        const float invSr = 1.0f / static_cast<float>(sr_);
+        const float maxFClamp = static_cast<float>(sr_ * 0.4);
 
         for (int i = 0; i < n; ++i) {
-            const float lfoL = 0.5f + 0.5f * static_cast<float>(std::sin(twoPi * phaserPhase_));
-            const float lfoR = 0.5f + 0.5f * static_cast<float>(std::cos(twoPi * phaserPhase_));
+            const float lfoL = 0.5f + 0.5f * lut.sinPhase(phaserPhase_);
+            const float lfoR = 0.5f + 0.5f * lut.cosPhase(phaserPhase_);
             const float minF = 240.0f, maxF = 2600.0f;
             const float fL = minF + (maxF - minF) * (0.15f + 0.85f * depth * lfoL);
             const float fR = minF + (maxF - minF) * (0.15f + 0.85f * depth * lfoR);
 
-            const float wL = std::tan(3.14159265f * std::min(fL, static_cast<float>(sr_ * 0.4)) / static_cast<float>(sr_));
+            const float wL = fastTanPiF(std::min(fL, maxFClamp) * invSr);
             const float aL = (1.0f - wL) / (1.0f + wL);
 
             float yL = chL[i] + phaserFbL_ * fb;
@@ -358,7 +361,7 @@ private:
             chL[i] = chL[i] * (1.0f - mix * 0.5f) + yL * mix * 0.6f;
 
             if (chR != nullptr) {
-                const float wR = std::tan(3.14159265f * std::min(fR, static_cast<float>(sr_ * 0.4)) / static_cast<float>(sr_));
+                const float wR = fastTanPiF(std::min(fR, maxFClamp) * invSr);
                 const float aR = (1.0f - wR) / (1.0f + wR);
                 float yR = chR[i] + phaserFbR_ * fb;
                 for (int s = 0; s < 4; ++s) {
@@ -514,7 +517,7 @@ private:
             if (compEnv_ > threshLin && compEnv_ > 1.0e-6f) {
                 const float overDb = 20.0f * std::log10(compEnv_ / threshLin);
                 const float redDb = overDb * (1.0f - 1.0f / ratio);
-                gain = std::pow(10.0f, -redDb / 20.0f);
+                gain = fastExp2f(-redDb * 0.16609640474f);
             }
             const float wetGain = gain * makeup;
 

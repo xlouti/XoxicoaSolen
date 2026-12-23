@@ -1,5 +1,6 @@
 #pragma once
 #include "WavetableBank.h"
+#include "FastMath.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -247,14 +248,11 @@ public:
 
         switch (mode) {
             case OscMode::Wavetable: {
-                static constexpr float kUniSpread[7] = { 0.0f, -1.0f, 1.0f, -0.55f, 0.55f, -0.82f, 0.82f };
-                const float normGain = 1.0f / std::sqrt(static_cast<float>(uCount));
+                updateUnisonCache(uCount, detuneCents, width, false);
                 const float pos = std::clamp(wtPos, 0.0f, 1.0f);
 
                 for (int u = 0; u < uCount; ++u) {
-                    const float spread = (uCount == 1) ? 0.0f : kUniSpread[u];
-                    const double cents = static_cast<double>(spread * detuneCents);
-                    const double uFreq = safeFreq * std::pow(2.0, cents / 1200.0);
+                    const double uFreq = safeFreq * uniDetRatio_[static_cast<size_t>(u)];
                     const double inc = std::clamp(uFreq * invSr, 1.0e-6, 0.49);
 
                     double ph = phases_[static_cast<size_t>(u)];
@@ -265,11 +263,8 @@ public:
                     if (ph >= 1.0) ph -= std::floor(ph);
                     phases_[static_cast<size_t>(u)] = ph;
 
-                    const float pan = std::clamp(0.5f + 0.48f * spread * width, 0.0f, 1.0f);
-                    const float gL = std::cos(pan * 1.5707963f) * 1.41421356f;
-                    const float gR = std::sin(pan * 1.5707963f) * 1.41421356f;
-                    outL += s * gL * normGain;
-                    outR += s * gR * normGain;
+                    outL += s * uniGainL_[static_cast<size_t>(u)];
+                    outR += s * uniGainR_[static_cast<size_t>(u)];
                 }
                 break;
             }
@@ -285,20 +280,20 @@ public:
                 constexpr double twoPi = 6.283185307179586476925286766559;
 
                 const int fmUni = std::min(uCount, 3);
-                static constexpr float kFmSpread[3] = { 0.0f, -1.0f, 1.0f };
-                const float normGain = 1.0f / std::sqrt(static_cast<float>(fmUni));
+                updateUnisonCache(fmUni, detuneCents, width, true);
+                const auto& lut = FastSinLUT::instance();
+                const double fmPhaseScale = fmIndex / twoPi;
 
                 for (int u = 0; u < fmUni; ++u) {
-                    const float spread = (fmUni == 1) ? 0.0f : kFmSpread[u];
-                    const double uFreq = safeFreq * std::pow(2.0, static_cast<double>(spread * detuneCents) / 1200.0);
+                    const double uFreq = safeFreq * uniDetRatio_[static_cast<size_t>(u)];
                     const double cInc = std::clamp(uFreq * invSr, 1.0e-6, 0.48);
                     const double mInc = std::clamp(uFreq * ratio * invSr, 1.0e-6, 0.48);
 
                     double cPh = phases_[static_cast<size_t>(u)];
                     double mPh = modPhases_[static_cast<size_t>(u)];
 
-                    const double modSig = std::sin(twoPi * mPh);
-                    const float s = static_cast<float>(std::sin(twoPi * cPh + fmIndex * modSig));
+                    const double modSig = static_cast<double>(lut.sinPhase(mPh));
+                    const float s = lut.sinPhase(cPh + fmPhaseScale * modSig);
 
                     cPh += cInc;
                     if (cPh >= 1.0) cPh -= std::floor(cPh);
@@ -308,11 +303,8 @@ public:
                     phases_[static_cast<size_t>(u)] = cPh;
                     modPhases_[static_cast<size_t>(u)] = mPh;
 
-                    const float pan = std::clamp(0.5f + 0.48f * spread * width, 0.0f, 1.0f);
-                    const float gL = std::cos(pan * 1.5707963f) * 1.41421356f;
-                    const float gR = std::sin(pan * 1.5707963f) * 1.41421356f;
-                    outL += s * gL * normGain;
-                    outR += s * gR * normGain;
+                    outL += s * uniGainL_[static_cast<size_t>(u)];
+                    outR += s * uniGainR_[static_cast<size_t>(u)];
                 }
                 break;
             }
@@ -396,11 +388,14 @@ public:
                             const float pitchJitter = (nextUni(rngState) - 0.5f) * detuneCents * 0.45f;
                             gr.rate = (safeFreq / rootHz) * std::pow(2.0, pitchJitter / 1200.0) * (srcSr / sampleRate);
                             gr.pan = std::clamp(0.5f + (nextUni(rngState) - 0.5f) * 0.9f * width, 0.0f, 1.0f);
+                            gr.panL = std::cos(gr.pan * 1.5707963f);
+                            gr.panR = std::sin(gr.pan * 1.5707963f);
                             break;
                         }
                     }
                 }
 
+                const auto& lut = FastSinLUT::instance();
                 float sumL = 0.0f, sumR = 0.0f;
                 for (int g = 0; g < kMaxGrains; ++g) {
                     auto& gr = grains_[static_cast<size_t>(g)];
@@ -412,15 +407,15 @@ public:
                         continue;
                     }
                     // Smooth Hann window
-                    const float win = 0.5f - 0.5f * std::cos(6.2831853f * static_cast<float>(tNorm));
+                    const float win = 0.5f - 0.5f * lut.cosPhase(tNorm);
                     if (gr.readPos >= static_cast<double>(len - 3))
                         gr.readPos = std::fmod(gr.readPos, static_cast<double>(len - 4));
                     const float s = cubicSample(data, len, gr.readPos) * win;
                     gr.readPos += gr.rate;
                     gr.age += 1.0;
 
-                    sumL += s * std::cos(gr.pan * 1.5707963f);
-                    sumR += s * std::sin(gr.pan * 1.5707963f);
+                    sumL += s * gr.panL;
+                    sumR += s * gr.panR;
                 }
 
                 outL = sumL * 0.72f;
@@ -482,7 +477,40 @@ private:
         double age = 0.0;
         double duration = 2000.0;
         float pan = 0.5f;
+        float panL = 0.70710678f;
+        float panR = 0.70710678f;
     };
+
+    inline void updateUnisonCache(int uCount, float detuneCents, float width, bool isFm) noexcept
+    {
+        if (uCount == cachedUniCount_ && isFm == cachedUniIsFm_
+            && std::abs(detuneCents - cachedUniDet_) < 1.0e-5f
+            && std::abs(width - cachedUniWidth_) < 1.0e-5f)
+            return;
+        cachedUniCount_ = uCount;
+        cachedUniIsFm_ = isFm;
+        cachedUniDet_ = detuneCents;
+        cachedUniWidth_ = width;
+        static constexpr float kUniSpread[7] = { 0.0f, -1.0f, 1.0f, -0.55f, 0.55f, -0.82f, 0.82f };
+        static constexpr float kFmSpread[3]  = { 0.0f, -1.0f, 1.0f };
+        const float normGain = 1.0f / std::sqrt(static_cast<float>(uCount));
+        for (int u = 0; u < uCount; ++u) {
+            const float spread = (uCount == 1) ? 0.0f : (isFm ? kFmSpread[u] : kUniSpread[u]);
+            const double cents = static_cast<double>(spread * detuneCents);
+            uniDetRatio_[static_cast<size_t>(u)] = (std::abs(cents) > 1.0e-6) ? std::pow(2.0, cents / 1200.0) : 1.0;
+            const float pan = std::clamp(0.5f + 0.48f * spread * width, 0.0f, 1.0f);
+            uniGainL_[static_cast<size_t>(u)] = std::cos(pan * 1.5707963f) * 1.41421356f * normGain;
+            uniGainR_[static_cast<size_t>(u)] = std::sin(pan * 1.5707963f) * 1.41421356f * normGain;
+        }
+    }
+
+    int cachedUniCount_ = -1;
+    bool cachedUniIsFm_ = false;
+    float cachedUniDet_ = -999.0f;
+    float cachedUniWidth_ = -999.0f;
+    std::array<double, kMaxUnison> uniDetRatio_{};
+    std::array<float, kMaxUnison> uniGainL_{};
+    std::array<float, kMaxUnison> uniGainR_{};
 
     static inline float nextUni(uint32_t& state) noexcept
     {

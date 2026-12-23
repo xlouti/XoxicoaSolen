@@ -1,3 +1,10 @@
+## v1.0.0 — Stage 6 (Final Release Candidate)
+- **Persistent Preset Favorites:** Factory preset favorites now save atomically to `favorites.json` in the user's application data directory (`~/Library/Application Support/Xoxicoa/Solen/favorites.json` on macOS) and persist across DAW restarts.
+- **CPU & Memory Optimizations:** Added L1-resident 4096-point `FastSinLUT`, minimax `fastExp2f`, `[7/6]` Pade `fastTanhf`, `fastTanPiF`, per-voice cached envelope/glide/unison/pitch/filter-`g` coefficients, and fast FX math — reducing 8-voice CPU usage by **~15–48%** across all Stage 2–5 workloads, all 5 oscillator modes, and the full 7-FX rack (with `1.000000` correlation vs. v0.5.0).
+- **16-Voice Polyphony:** Expanded polyphony from 12 to 16 voices with smooth voice stealing.
+- **Stage 6 Verification Suite (`17/17 PASS`):** Verified FL-style randomized variable buffer sizes (`0.00e+00` diff), multi sample rates (44.1/48/88.2/96 kHz, `0.000` cents tuning error, `-92.4 dBc` worst saw aliasing), v0.1.0–v0.5.0 state recall, Random Lock deterministic export (`0.00e+00` diff), 104-parameter automation torture, sustain/legato/All-Notes-Off stability, 4 parallel instances, and full 162-preset audit.
+- **Blind Serum 2 Comparison Kit & Manual:** Delivered 20 unedited `-14.0 LUFS` Solen Generate WAVs, `build_blind_test.py`, `SOLEN_MANUAL.md`, `KNOWN_LIMITS.md`, and final `FL_CHECKLIST.txt`.
+
 ## v0.5.0 (Stage 5 — 162 Original Factory Presets & Final Interface Polish) — 2026-12-22
 - Added 162 original, audio-audited factory presets embedded directly in the binary (18 per type across all 9 categories: 808, Bass, Lead, Pad, Pluck, Keys, Bell, Texture, FX), tailored for Hard Mosh / Rage (150–170 BPM) and Laid-Back Pluggnb (140–160 BPM).
 - Added built-in Preset Browser tab (PRESETS) with category sidebar, mood filter chips, live text search, Favorites Only toggle, active engine summary, and `.solen` user preset Save/Load.

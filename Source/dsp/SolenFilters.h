@@ -1,5 +1,6 @@
 #pragma once
 #include "Params.h"
+#include "FastMath.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -99,19 +100,36 @@ public:
         os_.reset();
     }
 
+    static inline float computeG(float cutoffHz, double srEff) noexcept
+    {
+        const float fc = std::clamp(cutoffHz, 20.0f, static_cast<float>(srEff * 0.44));
+        return fastTanPiF(fc / static_cast<float>(srEff));
+    }
+
     inline float process(float x, float cutoffHz, float reso, float drive,
                          FilterType type, SplitMode splitMode, double sr,
                          bool oversample2x, float channelSmearBias) noexcept
     {
+        const double srEff = oversample2x ? (sr * 2.0) : sr;
+        const float g = computeG(cutoffHz, srEff);
+        return processWithG(x, g, reso, drive, type, splitMode, sr, oversample2x, channelSmearBias);
+    }
+
+    inline float processWithG(float x, float g, float reso, float drive,
+                              FilterType type, SplitMode splitMode, double sr,
+                              bool oversample2x, float channelSmearBias) noexcept
+    {
         if (!oversample2x) {
-            return processCore(x, cutoffHz, reso, drive, type, splitMode, sr, channelSmearBias);
+            const float dcR = static_cast<float>(1.0 - (2.0 * 3.1415926535 * 15.0 / std::max(8000.0, sr)));
+            return processCoreG(x, g, reso, drive, type, splitMode, dcR, channelSmearBias);
         }
 
         float y0 = 0.0f, y1 = 0.0f;
         os_.upsample(x, y0, y1);
         const double sr2 = sr * 2.0;
-        y0 = processCore(y0, cutoffHz, reso, drive, type, splitMode, sr2, channelSmearBias);
-        y1 = processCore(y1, cutoffHz, reso, drive, type, splitMode, sr2, channelSmearBias);
+        const float dcR = static_cast<float>(1.0 - (2.0 * 3.1415926535 * 15.0 / std::max(8000.0, sr2)));
+        y0 = processCoreG(y0, g, reso, drive, type, splitMode, dcR, channelSmearBias);
+        y1 = processCoreG(y1, g, reso, drive, type, splitMode, dcR, channelSmearBias);
         return os_.downsample(y0, y1);
     }
 
@@ -173,11 +191,11 @@ private:
         if (a <= knee) return v;
         const float headroom = knee * 0.5f;
         const float excess = (a - knee) / headroom;
-        const float lim = knee + headroom * std::tanh(excess);
+        const float lim = knee + headroom * fastTanhf(excess);
         return (v >= 0.0f) ? lim : -lim;
     }
 
-    inline float shapeSaturation(float x, float drive, SplitMode mode, double sr, float channelSmearBias) noexcept
+    inline float shapeSaturation(float x, float drive, SplitMode mode, float dcR, float channelSmearBias) noexcept
     {
         if (drive <= 1.0e-4f) return x;
         const float d = std::clamp(drive, 0.0f, 1.0f);
@@ -186,18 +204,16 @@ private:
             case SplitMode::Wavefold: {
                 // Smooth West-Coast wavefold: clean at low drive, rich metallic folds at high drive
                 const float gain = 1.0f + d * 5.5f;
-                const float folded = std::sin(std::clamp(x * gain, -12.0f, 12.0f));
-                const float wet = std::tanh(folded * 1.15f);
+                const float folded = FastSinLUT::instance().sinRad(std::clamp(x * gain, -12.0f, 12.0f));
+                const float wet = fastTanhf(folded * 1.15f);
                 return x * (1.0f - d) + wet * d;
             }
             case SplitMode::TubeClip: {
                 // Asymmetric warm tube saturation + DC removal
                 const float gain = 1.0f + d * 6.5f;
                 const float bias = 0.18f * d;
-                const float raw = std::tanh(gain * (x + bias)) - std::tanh(gain * bias);
-                // 15 Hz DC blocker
-                const float R = static_cast<float>(1.0 - (2.0 * 3.1415926535 * 15.0 / std::max(8000.0, sr)));
-                const float dcOut = raw - dcX1_ + R * dcY1_;
+                const float raw = fastTanhf(gain * (x + bias)) - fastTanhf(gain * bias);
+                const float dcOut = raw - dcX1_ + dcR * dcY1_;
                 dcX1_ = raw;
                 dcY1_ = sanitize(dcOut);
                 return x * (1.0f - d * 0.85f) + dcY1_ * (d * 0.85f);
@@ -210,26 +226,22 @@ private:
                 ap1_ = sanitize(x + a1 * y1);
                 const float y2 = -a2 * y1 + ap2_;
                 ap2_ = sanitize(y1 + a2 * y2);
-                // Subtle even-harmonic sheen
-                const float sheen = std::tanh(y2 * (1.0f + d * 2.2f)) + 0.16f * d * (y2 * y2 - 0.15f * y2);
+                const float sheen = fastTanhf(y2 * (1.0f + d * 2.2f)) + 0.16f * d * (y2 * y2 - 0.15f * y2);
                 return x * (1.0f - d * 0.75f) + sheen * (d * 0.75f);
             }
         }
         return x;
     }
 
-    inline float processCore(float x, float cutoffHz, float reso, float drive,
-                             FilterType type, SplitMode splitMode, double sr,
-                             float channelSmearBias) noexcept
+    inline float processCoreG(float x, float g, float reso, float drive,
+                              FilterType type, SplitMode splitMode, float dcR,
+                              float channelSmearBias) noexcept
     {
-        const float fc = std::clamp(cutoffHz, 20.0f, static_cast<float>(sr * 0.44));
-        const float g = std::tan(3.14159265358979323846f * fc / static_cast<float>(sr));
         const float r = std::clamp(reso, 0.0f, 0.90f);
 
         if (type == FilterType::Ladder24) {
-            // Optional input drive using the selected character mode (at drive == 0, identical to Stage 1 Ladder)
             const float inDriven = (drive > 1.0e-4f)
-                ? shapeSaturation(x * (1.0f + drive * 0.8f), drive * 0.65f, splitMode, sr, channelSmearBias)
+                ? shapeSaturation(x * (1.0f + drive * 0.8f), drive * 0.65f, splitMode, dcR, channelSmearBias)
                 : x;
 
             const float G = g / (1.0f + g);
@@ -279,7 +291,7 @@ private:
             const float highRes = highComplementary + softKnee(bp * (r * 1.8f), 1.0f);
 
             // Split-Fold shaper on the upper band only
-            const float highShaped = shapeSaturation(highRes, drive, splitMode, sr, channelSmearBias);
+            const float highShaped = shapeSaturation(highRes, drive, splitMode, dcR, channelSmearBias);
 
             // Clean post-shaper complementary HPF on the nonlinear delta so ZERO wavefold/tube-clip
             // intermodulation mud or BP leakage can ever disturb the phase-locked sub below cutoff!
@@ -296,7 +308,7 @@ private:
 
         // SVF LP / BP / HP (Cytomic ZDF SVF with smooth internal saturation)
         const float inDriven = (drive > 1.0e-4f)
-            ? shapeSaturation(x * (1.0f + drive * 0.7f), drive * 0.60f, splitMode, sr, channelSmearBias)
+            ? shapeSaturation(x * (1.0f + drive * 0.7f), drive * 0.60f, splitMode, dcR, channelSmearBias)
             : x;
 
         const float k = std::max(0.10f, 2.0f * (1.0f - r * 0.94f));
