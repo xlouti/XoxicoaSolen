@@ -1,3 +1,11 @@
+## v0.5.0 (Stage 5 — 162 Original Factory Presets & Final Interface Polish) — 2026-12-22
+- Added 162 original, audio-audited factory presets embedded directly in the binary (18 per type across all 9 categories: 808, Bass, Lead, Pad, Pluck, Keys, Bell, Texture, FX), tailored for Hard Mosh / Rage (150–170 BPM) and Laid-Back Pluggnb (140–160 BPM).
+- Added built-in Preset Browser tab (PRESETS) with category sidebar, mood filter chips, live text search, Favorites Only toggle, active engine summary, and `.solen` user preset Save/Load.
+- Added `<` `[Preset Name]` `>` preset switcher arrows in the top bar.
+- Integrated the factory preset library into Generate's offline near-duplicate check.
+- Final interface polish: live Filter / Split-Fold frequency response curve display, modulation ring arcs on knobs, live active FX count badge on the FX tab, fixed duplicate patch name in status bar, and fixed `Gen...` combo truncation.
+- Updated Mac CI release notes to accurately describe v0.5.0.
+
 ## v0.4.0 (2026-12-22) - Stage 4: Full Synth Engine
 - 3 oscillator slots (Osc 1-3) with 5 modes each: Wavetable, FM, Granular, Sample (6 built-in original samples + optional WAV load), and Physical Modeling, plus phase-locked mono Sub and 4-type Noise generator.
 - Interactive Hand Wave Editor (WAVE EDIT tab) with 8-frame freehand drawing, Smooth/Normalize/Invert/Seed tools, off-audio-thread mipmap rebuilds, and bit-exact DAW state recall.

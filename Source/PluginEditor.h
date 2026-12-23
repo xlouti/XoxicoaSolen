@@ -2,6 +2,7 @@
 #include "PluginProcessor.h"
 #include "ui/SolenLookAndFeel.h"
 #include "ui/WaveEditorComponent.h"
+#include "ui/PresetBrowserComponent.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <memory>
@@ -73,6 +74,15 @@ private:
     };
 
     // Drag-out WAV pill
+
+    class FilterDisplay : public juce::Component {
+    public:
+        explicit FilterDisplay(XoxicoaSolenProcessor& p) : proc_(p) {}
+        void paint(juce::Graphics& g) override;
+    private:
+        XoxicoaSolenProcessor& proc_;
+    };
+
     class DragWavButton : public juce::Component {
     public:
         explicit DragWavButton(XoxicoaSolenProcessor& proc) : proc_(proc) {}
@@ -124,7 +134,10 @@ private:
     uint64_t lastRevision_ = 0;
 
     // --- Persistent Top Bar ---
-    std::array<juce::TextButton, 4> tabBtns_;
+    std::array<juce::TextButton, 5> tabBtns_;
+    juce::TextButton prevPresetBtn_{ "<" };
+    juce::TextButton presetNameBtn_{ "Init Solen" };
+    juce::TextButton nextPresetBtn_{ ">" };
     juce::ComboBox qualityBox_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> qualityAttach_;
     juce::ComboBox tuningBox_;
@@ -166,6 +179,7 @@ private:
     // Filter
     juce::ComboBox fltTypeBox_, fltSplitBox_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> fltTypeAtt_, fltSplitAtt_;
+    FilterDisplay filterDisplay_;
     std::unique_ptr<ModKnob> fltCutK_, fltResoK_, fltEnvK_, fltDriveK_;
     // Envelopes (ENV1 / ENV2 / ENV3 selector)
     std::array<juce::TextButton, 3> envTabBtns_;
@@ -191,6 +205,7 @@ private:
 
     // --- Tab 3: FX Page ---
     juce::Component fxPage_;
+    solen::PresetBrowserComponent presetBrowser_;
     std::array<juce::Label, solen::kNumEffects> fxOrderLabels_;
     std::array<juce::TextButton, solen::kNumEffects> fxMoveLeftBtns_, fxMoveRightBtns_;
 

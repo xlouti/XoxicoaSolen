@@ -4,6 +4,7 @@
 #include "State.h"
 #include "dsp/SolenEngine.h"
 #include "gen/PatchGenerator.h"
+#include "presets/FactoryPresets.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -124,6 +125,21 @@ public:
     void rerollRandomSeed();
     void resetEngineState() noexcept { engine_.reset(); }
 
+    // --- Stage 5 API: 162 Original Factory Presets & User Preset (.solen) Save/Load ---
+    int getNumFactoryPresets() const noexcept { return solen::FactoryPresetBank::instance().size(); }
+    const solen::FactoryPresetMeta& getFactoryPresetMeta(int index) const noexcept { return solen::FactoryPresetBank::instance().meta(index); }
+    int getCurrentFactoryPresetIndex() const noexcept { return currentFactoryPresetIndex_.load(std::memory_order_acquire); }
+    void loadFactoryPreset(int index);
+    void loadNextFactoryPreset();
+    void loadPrevFactoryPreset();
+    bool isFactoryPresetFavorite(int index) const;
+    void toggleFactoryPresetFavorite(int index);
+    bool saveUserPresetToFile(const juce::File& file);
+    bool loadUserPresetFromFile(const juce::File& file);
+    juce::String getActiveEngineSummary() const;
+    int getActiveFxCount() const noexcept;
+
+
 private:
     struct GenJob {
         GenAction action = GenAction::Generate;
@@ -177,7 +193,9 @@ private:
     std::vector<solen::PatchRecipe> favorites_;
     solen::PatchRecipe breedSlotB_;
     bool hasBreedSlotB_ = false;
-    juce::String statusText_ = "Ready — press GENERATE for a fresh sound";
+    juce::String statusText_ = "Ready — press GENERATE or browse 162 presets";
+    std::atomic<int> currentFactoryPresetIndex_{ -1 };
+    std::array<bool, solen::FactoryPresetBank::kNumPresets> factoryFavorites_{};
 
     // Stage 1
     std::atomic<float>* pOsc1Wave_ = nullptr;

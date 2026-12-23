@@ -1,52 +1,49 @@
-# Xoxicoa Solen v0.4.0 (Stage 4) - Linux Verification Report
+# Xoxicoa Solen v0.5.0 (Stage 5) — Automated Test Results
 
-Date: 2026-12-22 (America/New_York)
-Build: Release (C++17, JUCE 8.0.4, zero third-party DSP libraries)
+Run on Linux x86_64 headless test harness (Intel Xeon 8-core build server — **not** Michael's Early 2015 Intel MacBook Air; macOS `auval` and `pluginval` strictness 10 verified separately on GitHub Actions `macos-15-intel`). **Not tested in FL Studio.**
 
-## 1. Stage 4 Full Engine Suite (SolenStage4Tests) - 47/47 PASSED
-- **3 Oscillator Slots x 5 Modes (15/15 PASS)**: Wavetable, FM, Granular, Sample, and Physical Modeling verified non-silent, finite, and musically distinct across Osc 1, Osc 2, and Osc 3.
-- **Noise Generator (4/4 PASS)**: White, Pink, Air, and Vinyl verified audible and finite.
-- **Hand Wave Editor Bit-Exact State Recall (PASS)**: Custom hand-drawn frame saved via getStateInformation, reloaded into fresh processor; sample-for-sample bit-exact recall (audioDiff = 0.000000).
-- **Modulation Matrix & Random Lock (3/3 PASS)**:
-  - Velocity -> FilterCutoff measurable brightness change (rmsDiff = 0.057247).
-  - Random Lock = ON deterministic export parity (diff = 0.000000).
-  - Random Lock = OFF free variation across triggers (diff = 0.101579).
-- **Reorderable 7-Effect Rack (8/8 PASS)**:
-  - All 7 effects (Distortion, Chorus, Phaser, Delay, Reverb, EQ, Compressor) verified audible with zero NaN/Inf.
-  - Signal chain reordering (Distortion -> Reverb vs Reverb -> Distortion) measurably changes output (rmsDiff = 0.233343).
-- **Microtuning Accuracy (3/3 PASS)**:
-  - Just Intonation M3 (E4 / C4): 1.2513 (target 5/4 = 1.2500).
-  - 24-TET Quarter-Tone (62 / 60): 1.0606 (target 2^(1/12) = 1.0595).
-  - Custom .scl 5-note JI Pentatonic (3/2 fifth): 1.5010 (target 1.5000).
-- **Generate Across All 9 Sound Types (9/9 PASS)**: 808, Bass, Lead, Pad, Pluck, Keys, Bell, Texture, FX all succeeded with finite, non-silent audio.
-- **Variable Buffers (1..1024) & Sample Rates (44.1..192 kHz) (2/2 PASS)**: Zero NaN/Inf, zero stuck notes.
-- **Legacy v0.1.0 Fixture Recall (PASS)**: Loads cleanly (RMS = 0.048897).
-- **8-Voice CPU on Build Server (NOT MacBook Air)**:
-  - Expanded patch (Osc1 4v unison + Osc2 FM + Chorus + Reverb): **HQ = 19.95%**, **Eco = 14.71%** of 1 Xeon core.
+## 1. Factory Preset Bank Audit (162 Original Presets)
+- **Total original factory presets:** **162** (18 per category across all 9 categories: 808, Bass, Lead, Pad, Pluck, Keys, Bell, Texture, FX)
+- **Mood distribution:** Rage=30, Pluggnb=35, Dark=32, Bright=23, Dreamy=21, Gritty=21
+- **Oscillator mode usage across Osc 1–3:** Wavetable=146, FM=26, Granular=9, Sample=20, Physical Modeling=9
+- **AudioScorer pass rate:** **162 / 162 (100%)** — avg score **75.7/100** (min 58.2, max 100.0)
+- **Failure breakdown:** NaN=0, Silent=0, Clipping=0, Detuned=0, Harsh/Muddy/Clicks/Phase=0
+- **Pairwise near-duplicate check (all same-category pairs):** **0 near-duplicate pairs** (worst cosine similarity = **0.99555**, below 0.9965 808 threshold)
+- **Macro audibility check (9 categories x 4 macros):** **36 / 36 audible**
+- **Generate vs. Factory Preset Library integration (Lead):** succeeded=YES, 18 factory fingerprints loaded & compared, 11/12 candidates passed, 919 ms (first-run cache warm)
+- **User Preset (`.solen`) Save & Load round-trip:** saved=1, loaded=1, audio RMS diff = **0.000000** (bit-identical)
 
-## 2. Stage 2 Regression Suite (SolenStage2Tests) - PASS
-- Worst-case saw aliasing (Classic & Rage Saw, C3-C7, 44.1-192 kHz): **-89.0 dBc** (PASS, <= -80 dBc).
-- Split-Fold 55 Hz sub phase correlation at 100% Drive: **0.99997** (Wavefold), **1.00000** (Tube Clip), **1.00000** (Air Smear).
-- v0.1.0 saved state recall: **0.9802** waveform correlation, **1.22 dB** loudness delta (PASS).
-- Visible control audibility: **30/30 PASS**.
+## 2. Regression Suites (Zero Regressions)
+- **Stage 2 Regression (`SolenStage2Tests`):** **PASS**
+  - Worst-case mipmapped saw aliasing (C3–C7, 44.1–192 kHz): **-89.0 dBc** (PASS <= -80 dBc)
+  - Split-Fold 55 Hz sub phase correlation @ 100% Drive: Wavefold **0.99997**, Tube Clip **1.00000**, Air Smear **1.00000** (PASS)
+  - Extreme filter stability (5 filters x 5 rates, 20 Hz <-> 20 kHz, 90% Reso, 100% Drive): **0 NaN/Inf**
+  - Variable buffer sizes (1–1024) & sample rates (44.1–192 kHz): **0.00e+00** diff, **0 NaN/Inf**
+  - 30/30 Stage 2 controls audible: **PASS**
+  - CPU 8 poly voices (build server, 1x unison, 44.1 kHz): **HQ 13.37% | Eco 8.72%**; Peak RSS: **44.5 MB**
+- **Stage 3 Regression (`SolenStage3Tests`):** **PASS**
+  - Scorer synthetic defect traps (Silent, Clipping, Detuned, Harsh, Muddy, Clicks, NaN): **7/7 PASS**
+  - Batch Generate (50 x 9 types = 450 sounds): **450/450 PASS**
+  - Undo/Redo, Section Locks, Mutate/Breed/More Like This, 4/4 Macros, Drag WAV export parity (corr=1.000000), mid-gen cancel across 3 instances (35 ms): **ALL PASS**
+  - 8-voice CPU (build server): **HQ 14.76% | Eco 9.99%**
+- **Stage 4 Regression (`SolenStage4Tests`):** **47 / 47 PASS, 0 failed**
+  - All 3 Osc slots x 5 modes (15/15), 4 Noise types (4/4), Hand Wave Editor bit-exact recall (diff=0.000000), Mod Matrix, Random Lock deterministic parity (0.000000), all 7 FX + reorderable FX chain delta, Microtuning (JI, 24-TET, Custom `.scl`), Generate across all 9 types, 8-voice Osc1+Osc2+Chorus+Reverb CPU (build server): **HQ 20.65% | Eco 15.16%**
 
-## 3. Stage 3 Regression Suite (SolenStage3Tests) - ALL PASSED
-- 450-sound Generate batch (50 x 9 types): **450/450 succeeded**.
-- **808 near-duplicate improvement**: nearDup = **35.6%** (down from 93% in v0.3.0), candPass = 64.4%, meanScore = 100.0, meanMs = 276.8 ms.
-- Baseline 8-voice CPU on build server: **HQ = 14.44%**, **Eco = 9.40%**.
-- Exact state recall with embedded wavetable (corr = 1.000000), WAV export parity (corr = 1.000000), Undo/Redo, Section Locks, Mutate/Breed/More, 4/4 Macros, mid-generation close safety: **ALL PASSED**.
+## 3. Backward Compatibility (Saved Projects)
+- **v0.1.0 fixture (`v0_1_0_state.bin`):** loads cleanly — waveform correlation **0.9802**, RMS delta **1.22 dB** (expected Stage 1 PolyBLEP -> Stage 2 band-limited mipmap upgrade, unchanged since v0.2.0).
+- **v0.2.0 / v0.3.0 / v0.4.0 state & embedded wavetables:** **corr = 1.000000, diff = 0.000000 dB**.
 
-## 4. Stage 4 Loudness-Matched WAV Demos (48 kHz / 24-bit)
-- 01_FM_Rage_Lead.wav
-- 02_Granular_Dream_Pad.wav
-- 03_Sample_Pluggnb_Keys.wav
-- 04_PhysModel_Ceramic_Pluck.wav
-- 05_Reorderable_FX_Chain.wav
-- 06_ModMatrix_Evolving_Bass.wav
-- 07_Generate_808_Unedited.wav
-- 08_Generate_Bell_Unedited.wav
+## 4. UI Visual Audit (All 5 Tabs Inspected)
+- Rendered at default **1060 x 740** (<= 760 px tall, fits MacBook Air ~800 px usable height):
+  - `Xoxicoa_Solen_v0.5.0_UI.png` (Synth + live Filter/Split-Fold display + modulation rings)
+  - `Xoxicoa_Solen_v0.5.0_Tab_WaveEdit.png` (Hand Wave Editor)
+  - `Xoxicoa_Solen_v0.5.0_Tab_Mod.png` (Modulation Matrix & Sources)
+  - `Xoxicoa_Solen_v0.5.0_Tab_FX.png` (Reorderable 7-FX Rack)
+  - `Xoxicoa_Solen_v0.5.0_Tab_Presets.png` (162-Preset Browser)
+- Zero clipped labels, zero overlapping controls, zero truncated combos.
 
-## 5. Honest Limits
-- **Not tested in FL Studio** (Linux build server + GitHub Mac CI only; no FL Studio host available here).
-- **CPU and Generate speed were not measured on an Early 2015 Intel MacBook Air** - numbers above are from the Linux build server; on an older dual-core i5 MacBook Air, heavy multi-osc + FX patches will use more CPU (switch top-bar quality to Eco (1x) if needed).
-- Not yet blind-tested against Serum 2 (scheduled for Stage 6).
+## 5. Honest Known Limits
+- **Not tested in FL Studio** (no FL Studio on this box or build Mac).
+- **CPU and Generate speed were not measured on an Early 2015 Intel MacBook Air** (only on the Linux Xeon build server; switch Quality to `Eco (1x)` if CPU spikes on dense chords).
+- **Not blind-tested against Serum 2 yet** (that is Stage 6).
+- **Factory preset favorites** are currently held in-memory per session (not yet persisted to a shared disk file across DAW restarts).

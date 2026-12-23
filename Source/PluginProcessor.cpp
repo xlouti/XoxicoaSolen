@@ -565,6 +565,7 @@ void XoxicoaSolenProcessor::applyRecipeOnMessageThread(const solen::PatchRecipe&
     extra.patchMood = static_cast<int>(rec.mood);
     extra.patchScore = rec.score.totalScore;
     extra.isGenerated = rec.isGenerated;
+    if (rec.isGenerated) currentFactoryPresetIndex_.store(-1, std::memory_order_release);
     extra.isFavorite = false;
     extra.macros = rec.macros;
     extra.modRoutes = rec.modRoutes;
@@ -646,6 +647,15 @@ void XoxicoaSolenProcessor::workerLoop()
         solen::GenerateBatchStats stats;
         solen::PatchRecipe winner;
 
+        // Compare against factory preset library of the same SoundType as well as recent session results
+        {
+            const auto targetType = (job.action == GenAction::Generate || job.action == GenAction::Breed)
+                ? static_cast<solen::SoundType>(std::clamp(job.controls.type, 0, solen::kNumSoundTypes - 1))
+                : job.currentBase.type;
+            const auto& bankFps = solen::FactoryPresetBank::instance().getFingerprintsForType(targetType);
+            job.recentFps.insert(job.recentFps.end(), bankFps.begin(), bankFps.end());
+        }
+
         switch (job.action) {
             case GenAction::Generate:
                 winner = solen::PatchGenerator::generateBest(
@@ -684,7 +694,7 @@ void XoxicoaSolenProcessor::workerLoop()
                 applyRecipeOnMessageThread(winner, true, true);
                 {
                     std::lock_guard<std::mutex> lk(libraryMutex_);
-                    statusText_ = winner.name + "  |  Score " + juce::String(static_cast<int>(std::round(winner.score.totalScore)))
+                    statusText_ = "Score " + juce::String(static_cast<int>(std::round(winner.score.totalScore)))
                                 + "/100  (" + juce::String(stats.candidatesPassed) + "/" + juce::String(stats.candidatesTried)
                                 + " passed, " + juce::String(static_cast<int>(std::round(stats.elapsedMs))) + " ms)";
                 }
@@ -716,6 +726,14 @@ solen::GenerateBatchStats XoxicoaSolenProcessor::runSyncAction(GenAction action,
             if (h.score.fingerprint.valid) recentFps.push_back(h.score.fingerprint);
     }
 
+    {
+        const auto targetType = (action == GenAction::Generate || action == GenAction::Breed)
+            ? static_cast<solen::SoundType>(std::clamp(controls.type, 0, solen::kNumSoundTypes - 1))
+            : curBase.type;
+        const auto& bankFps = solen::FactoryPresetBank::instance().getFingerprintsForType(targetType);
+        recentFps.insert(recentFps.end(), bankFps.begin(), bankFps.end());
+    }
+
     solen::GenerateBatchStats stats;
     solen::PatchRecipe winner;
     switch (action) {
@@ -738,7 +756,7 @@ solen::GenerateBatchStats XoxicoaSolenProcessor::runSyncAction(GenAction action,
     if (stats.succeeded) {
         applyRecipeOnMessageThread(winner, true, true);
         std::lock_guard<std::mutex> lk(libraryMutex_);
-        statusText_ = winner.name + "  |  Score " + juce::String(static_cast<int>(std::round(winner.score.totalScore))) + "/100";
+        statusText_ = "Score " + juce::String(static_cast<int>(std::round(winner.score.totalScore))) + "/100";
     }
     return stats;
 }
@@ -786,6 +804,11 @@ void XoxicoaSolenProcessor::toggleFavoriteCurrent()
     auto extra = getExtraState();
     extra.isFavorite = !extra.isFavorite;
     setExtraState(extra);
+    const int curIdx = currentFactoryPresetIndex_.load(std::memory_order_acquire);
+    if (curIdx >= 0 && curIdx < solen::FactoryPresetBank::kNumPresets) {
+        std::lock_guard<std::mutex> lk(libraryMutex_);
+        factoryFavorites_[static_cast<size_t>(curIdx)] = extra.isFavorite;
+    }
 
     if (extra.isFavorite) {
         auto rec = captureCurrentRecipe();
@@ -1210,6 +1233,127 @@ void XoxicoaSolenProcessor::rerollRandomSeed()
     auto extra = getExtraState();
     extra.randomSeed = nextSeed();
     setExtraState(extra);
+}
+
+
+void XoxicoaSolenProcessor::loadFactoryPreset(int index)
+{
+    const auto& bank = solen::FactoryPresetBank::instance();
+    if (bank.size() <= 0) return;
+    const int clamped = ((index % bank.size()) + bank.size()) % bank.size();
+    auto rec = bank.buildRecipe(clamped);
+    const auto& m = bank.meta(clamped);
+
+    currentFactoryPresetIndex_.store(clamped, std::memory_order_release);
+    applyRecipeOnMessageThread(rec, true, false);
+
+    // Sync favorite state for this factory preset
+    bool isFav = false;
+    {
+        std::lock_guard<std::mutex> lk(libraryMutex_);
+        isFav = factoryFavorites_[static_cast<size_t>(clamped)];
+        statusText_ = "Factory " + juce::String(clamped + 1) + "/" + juce::String(bank.size())
+                    + "  |  " + juce::String(solen::soundTypeName(m.type))
+                    + " · " + juce::String(solen::soundMoodName(m.mood))
+                    + "  —  " + m.description;
+    }
+    auto extra = getExtraState();
+    extra.isFavorite = isFav;
+    setExtraState(extra);
+    patchRevision_.fetch_add(1, std::memory_order_release);
+}
+
+void XoxicoaSolenProcessor::loadNextFactoryPreset()
+{
+    const int cur = currentFactoryPresetIndex_.load(std::memory_order_acquire);
+    loadFactoryPreset(cur < 0 ? 0 : cur + 1);
+}
+
+void XoxicoaSolenProcessor::loadPrevFactoryPreset()
+{
+    const int cur = currentFactoryPresetIndex_.load(std::memory_order_acquire);
+    const int n = solen::FactoryPresetBank::instance().size();
+    loadFactoryPreset(cur < 0 ? (n - 1) : (cur - 1 + n) % n);
+}
+
+bool XoxicoaSolenProcessor::isFactoryPresetFavorite(int index) const
+{
+    if (index < 0 || index >= solen::FactoryPresetBank::kNumPresets) return false;
+    std::lock_guard<std::mutex> lk(libraryMutex_);
+    return factoryFavorites_[static_cast<size_t>(index)];
+}
+
+void XoxicoaSolenProcessor::toggleFactoryPresetFavorite(int index)
+{
+    if (index < 0 || index >= solen::FactoryPresetBank::kNumPresets) return;
+    bool nowFav = false;
+    {
+        std::lock_guard<std::mutex> lk(libraryMutex_);
+        factoryFavorites_[static_cast<size_t>(index)] = !factoryFavorites_[static_cast<size_t>(index)];
+        nowFav = factoryFavorites_[static_cast<size_t>(index)];
+    }
+    if (currentFactoryPresetIndex_.load(std::memory_order_acquire) == index) {
+        auto extra = getExtraState();
+        extra.isFavorite = nowFav;
+        setExtraState(extra);
+    }
+    patchRevision_.fetch_add(1, std::memory_order_release);
+}
+
+bool XoxicoaSolenProcessor::saveUserPresetToFile(const juce::File& file)
+{
+    juce::MemoryBlock mb;
+    getStateInformation(mb);
+    if (mb.getSize() == 0) return false;
+    return file.replaceWithData(mb.getData(), mb.getSize());
+}
+
+bool XoxicoaSolenProcessor::loadUserPresetFromFile(const juce::File& file)
+{
+    if (!file.existsAsFile()) return false;
+    juce::MemoryBlock mb;
+    if (!file.loadFileAsData(mb) || mb.getSize() == 0) return false;
+    currentFactoryPresetIndex_.store(-1, std::memory_order_release);
+    setStateInformation(mb.getData(), static_cast<int>(mb.getSize()));
+    {
+        std::lock_guard<std::mutex> lk(libraryMutex_);
+        statusText_ = "Loaded user preset: " + file.getFileNameWithoutExtension();
+    }
+    patchRevision_.fetch_add(1, std::memory_order_release);
+    return true;
+}
+
+int XoxicoaSolenProcessor::getActiveFxCount() const noexcept
+{
+    const auto p = readParams();
+    int c = 0;
+    if (p.fx.distOn)   ++c;
+    if (p.fx.chorusOn) ++c;
+    if (p.fx.phaserOn) ++c;
+    if (p.fx.delayOn)  ++c;
+    if (p.fx.reverbOn) ++c;
+    if (p.fx.eqOn)     ++c;
+    if (p.fx.compOn)   ++c;
+    return c;
+}
+
+juce::String XoxicoaSolenProcessor::getActiveEngineSummary() const
+{
+    const auto p = readParams();
+    const auto extra = getExtraState();
+    juce::String s;
+    s << "OSC1: " << solen::oscModeName(static_cast<solen::OscMode>(p.osc1Mode));
+    if (p.osc2Level > 0.01f)
+        s << "  ·  OSC2: " << solen::oscModeName(static_cast<solen::OscMode>(p.osc2Mode));
+    if (p.osc3Level > 0.01f)
+        s << "  ·  OSC3: " << solen::oscModeName(static_cast<solen::OscMode>(p.osc3Mode));
+    static constexpr const char* kFlt[5] = { "Ladder 24dB", "SVF LP", "SVF BP", "SVF HP", "Split-Fold" };
+    s << "  ·  " << kFlt[std::clamp(p.fltType, 0, 4)];
+    const int fxC = getActiveFxCount();
+    s << "  ·  " << fxC << " FX";
+    if (!extra.modRoutes.empty())
+        s << "  ·  " << static_cast<int>(extra.modRoutes.size()) << " Mod";
+    return s;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

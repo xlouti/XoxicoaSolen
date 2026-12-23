@@ -79,16 +79,20 @@ void XoxicoaSolenEditor::ModKnob::paint(juce::Graphics& g)
         g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1.0f), 6.0f, 1.5f);
     }
     if (std::abs(modDepth_) > 0.005f) {
-        // Visual modulation indicator dot & ring around knob
-        const auto sBounds = slider.getBounds().toFloat().reduced(6.0f);
-        const float r = std::min(sBounds.getWidth(), sBounds.getHeight() - 14.0f) * 0.5f;
-        const auto c = juce::Point<float>(sBounds.getCentreX(), sBounds.getY() + r + 2.0f);
-        g.setColour(Palette::terracotta.withAlpha(0.85f));
+        // Visual modulation ring arc from current knob angle + indicator dot
+        const auto sBounds = slider.getBounds().toFloat();
+        const float knobH = std::max(16.0f, sBounds.getHeight() - 15.0f);
+        const float r = std::min(sBounds.getWidth(), knobH) * 0.5f - 2.0f;
+        const auto c = juce::Point<float>(sBounds.getCentreX(), sBounds.getY() + knobH * 0.5f);
+        const auto rp = slider.getRotaryParameters();
+        const double norm = slider.valueToProportionOfLength(slider.getValue());
+        const float curAngle = rp.startAngleRadians + static_cast<float>(norm) * (rp.endAngleRadians - rp.startAngleRadians);
+        const float targetAngle = std::clamp(curAngle + std::clamp(modDepth_, -1.0f, 1.0f) * (rp.endAngleRadians - rp.startAngleRadians) * 0.65f,
+                                             rp.startAngleRadians, rp.endAngleRadians);
+        g.setColour(Palette::sageActive.withAlpha(0.92f));
         juce::Path p;
-        const float start = -2.35f;
-        const float sweep = std::clamp(modDepth_, -1.0f, 1.0f) * 2.35f;
-        p.addCentredArc(c.x, c.y, r + 2.0f, r + 2.0f, 0.0f, start, start + sweep, true);
-        g.strokePath(p, juce::PathStrokeType(2.0f));
+        p.addCentredArc(c.x, c.y, r + 1.5f, r + 1.5f, 0.0f, std::min(curAngle, targetAngle), std::max(curAngle, targetAngle), true);
+        g.strokePath(p, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.fillEllipse(static_cast<float>(getWidth() - 9), 3.0f, 6.0f, 6.0f);
     }
 }
@@ -168,6 +172,88 @@ void XoxicoaSolenEditor::LiveScope::paint(juce::Graphics& g)
     }
     g.setColour(Palette::terracotta);
     g.strokePath(path, juce::PathStrokeType(1.6f));
+}
+
+
+// ============================================================================
+// FilterDisplay (live Filter & Split-Fold frequency response curve)
+// ============================================================================
+void XoxicoaSolenEditor::FilterDisplay::paint(juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(Palette::scopeBg);
+    g.fillRoundedRectangle(r, 5.0f);
+    g.setColour(Palette::scopeGrid);
+    g.drawHorizontalLine(static_cast<int>(r.getCentreY()), r.getX() + 2.0f, r.getRight() - 2.0f);
+
+    const auto p = proc_.readParams();
+    const float minLog = std::log10(30.0f);
+    const float maxLog = std::log10(18000.0f);
+    const float cutLog = std::log10(std::clamp(p.fltCutoffHz, 30.0f, 18000.0f));
+    const float cutNorm = std::clamp((cutLog - minLog) / (maxLog - minLog), 0.02f, 0.98f);
+    const float cutX = r.getX() + cutNorm * r.getWidth();
+
+    // If Split-Fold, shade the upper band above cutoff to visualize Wavefold / Tube / Air Smear
+    if (p.fltType == 4) {
+        const float driveAlpha = 0.10f + 0.24f * std::clamp(p.fltDrive, 0.0f, 1.0f);
+        g.setColour(Palette::terracotta.withAlpha(driveAlpha));
+        g.fillRoundedRectangle(juce::Rectangle<float>(cutX, r.getY() + 1.0f, r.getRight() - cutX - 1.0f, r.getHeight() - 2.0f), 3.0f);
+    }
+
+    // Frequency response curve
+    juce::Path curve;
+    const int steps = 48;
+    for (int i = 0; i <= steps; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(steps);
+        const float x = r.getX() + 2.0f + u * (r.getWidth() - 4.0f);
+        const float f = std::pow(10.0f, minLog + u * (maxLog - minLog));
+        const float ratio = f / std::max(25.0f, p.fltCutoffHz);
+        float mag = 1.0f;
+
+        if (p.fltType == 0) { // Ladder 24dB
+            const float r2 = ratio * ratio;
+            const float q = 1.0f / std::max(0.18f, 1.0f - p.fltReso * 0.85f);
+            const float denom = std::sqrt((1.0f - r2) * (1.0f - r2) + (ratio / q) * (ratio / q));
+            mag = 1.0f / std::max(0.12f, denom * std::sqrt(1.0f + r2));
+        } else if (p.fltType == 1) { // SVF LP 12dB
+            const float r2 = ratio * ratio;
+            const float q = 0.707f + p.fltReso * 3.5f;
+            mag = 1.0f / std::max(0.15f, std::sqrt((1.0f - r2) * (1.0f - r2) + (ratio / q) * (ratio / q)));
+        } else if (p.fltType == 2) { // SVF BP
+            const float r2 = ratio * ratio;
+            const float q = 0.8f + p.fltReso * 4.0f;
+            mag = (ratio / q) / std::max(0.15f, std::sqrt((1.0f - r2) * (1.0f - r2) + (ratio / q) * (ratio / q)));
+        } else if (p.fltType == 3) { // SVF HP
+            const float r2 = ratio * ratio;
+            const float q = 0.707f + p.fltReso * 3.5f;
+            mag = r2 / std::max(0.15f, std::sqrt((1.0f - r2) * (1.0f - r2) + (ratio / q) * (ratio / q)));
+        } else { // Split-Fold: clean flat sub below cutoff + harmonic fold/tube/air shelf above cutoff
+            const float trans = 1.0f / (1.0f + std::exp(-5.0f * (u - cutNorm)));
+            const float upperBoost = 0.85f + 0.55f * p.fltDrive + 0.25f * p.fltReso * std::exp(-18.0f * (u - cutNorm) * (u - cutNorm));
+            mag = (1.0f - trans) * 1.0f + trans * upperBoost;
+        }
+
+        const float db = std::clamp(20.0f * std::log10(std::max(0.05f, mag)), -18.0f, 9.0f);
+        const float yNorm = 1.0f - (db + 18.0f) / 27.0f;
+        const float y = r.getY() + 4.0f + yNorm * (r.getHeight() - 8.0f);
+        if (i == 0) curve.startNewSubPath(x, y);
+        else curve.lineTo(x, y);
+    }
+
+    g.setColour(Palette::terracottaHi);
+    g.strokePath(curve, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Cutoff marker line
+    g.setColour(Palette::bgCream.withAlpha(0.55f));
+    g.drawVerticalLine(static_cast<int>(cutX), r.getY() + 2.0f, r.getBottom() - 2.0f);
+
+    // Subtle label
+    g.setColour(Palette::bgCream.withAlpha(0.75f));
+    g.setFont(juce::FontOptions(9.0f).withStyle("Bold"));
+    const char* modeLbl = (p.fltType == 4)
+        ? (p.fltSplitMode == 0 ? "SPLIT: FOLD" : p.fltSplitMode == 1 ? "SPLIT: TUBE" : "SPLIT: AIR")
+        : (p.fltType == 0 ? "LADDER 24" : p.fltType == 1 ? "SVF LP" : p.fltType == 2 ? "SVF BP" : "SVF HP");
+    g.drawText(modeLbl, r.toNearestInt().reduced(5, 2), juce::Justification::topRight);
 }
 
 // ============================================================================
@@ -340,7 +426,7 @@ void XoxicoaSolenEditor::ModMatrixPanel::paint(juce::Graphics& g)
 // ============================================================================
 XoxicoaSolenEditor::XoxicoaSolenEditor(XoxicoaSolenProcessor& p)
     : AudioProcessorEditor(&p), processor_(p), scope_(p.getScopeBuffer()),
-      dragWavBtn_(p), waveEditor_(p)
+      dragWavBtn_(p), filterDisplay_(p), waveEditor_(p)
 {
     setLookAndFeel(&lnf_);
     auto& apvts = processor_.getAPVTS();
@@ -352,12 +438,18 @@ XoxicoaSolenEditor::XoxicoaSolenEditor(XoxicoaSolenProcessor& p)
     };
 
     // --- Top Bar ---
-    static constexpr const char* kTabNames[4] = { "SYNTH", "WAVE EDIT", "MOD", "FX" };
-    for (int i = 0; i < 4; ++i) {
+    static constexpr const char* kTabNames[5] = { "SYNTH", "WAVE", "MOD", "FX", "PRESETS" };
+    for (int i = 0; i < 5; ++i) {
         tabBtns_[static_cast<size_t>(i)].setButtonText(kTabNames[i]);
         tabBtns_[static_cast<size_t>(i)].onClick = [this, i]() { setActiveTab(i); };
         addAndMakeVisible(tabBtns_[static_cast<size_t>(i)]);
     }
+
+    prevPresetBtn_.onClick = [this]() { processor_.loadPrevFactoryPreset(); syncFromProcessor(); };
+    nextPresetBtn_.onClick = [this]() { processor_.loadNextFactoryPreset(); syncFromProcessor(); };
+    presetNameBtn_.onClick = [this]() { setActiveTab(activeTab_ == 4 ? 0 : 4); };
+    for (auto* b : { &prevPresetBtn_, &presetNameBtn_, &nextPresetBtn_ })
+        addAndMakeVisible(*b);
 
     fillComboFromParam(apvts, ParamID::qualityMode, qualityBox_);
     qualityAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::qualityMode, qualityBox_);
@@ -522,6 +614,7 @@ XoxicoaSolenEditor::XoxicoaSolenEditor(XoxicoaSolenProcessor& p)
     fltSplitAtt_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, ParamID::fltSplitMode, fltSplitBox_);
     synthPage_.addAndMakeVisible(fltTypeBox_);
     synthPage_.addAndMakeVisible(fltSplitBox_);
+    synthPage_.addAndMakeVisible(filterDisplay_);
     fltCutK_   = makeKnob("Cutoff",  ParamID::fltCutoff, ModDest::FilterCutoff);
     fltResoK_  = makeKnob("Reso",    ParamID::fltReso,   ModDest::FilterReso);
     fltEnvK_   = makeKnob("Env Amt", ParamID::fltEnvAmt);
@@ -672,10 +765,49 @@ XoxicoaSolenEditor::XoxicoaSolenEditor(XoxicoaSolenProcessor& p)
         fxCompThreshK_.get(), fxCompRatioK_.get(), fxCompMakeupK_.get(), fxCompMixK_.get()
     }) fxPage_.addAndMakeVisible(*k);
 
-    // Default 1040 x 730 (<= 760 px tall to fit MacBook Air ~800 px usable height), resizable
+
+    // --- Tab 4: PRESETS Browser ---
+    presetBrowser_.onSelectPreset = [this](int idx) {
+        processor_.loadFactoryPreset(idx);
+        syncFromProcessor();
+    };
+    presetBrowser_.onToggleFavorite = [this](int idx) {
+        processor_.toggleFactoryPresetFavorite(idx);
+        syncFromProcessor();
+    };
+    presetBrowser_.isFavoriteQuery = [this](int idx) {
+        return processor_.isFactoryPresetFavorite(idx);
+    };
+    presetBrowser_.onSaveUserPreset = [this]() {
+        fileChooser_ = std::make_unique<juce::FileChooser>("Save Solen Preset (.solen)", juce::File{}, "*.solen");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      auto f = fc.getResult();
+                                      if (f != juce::File{}) {
+                                          if (!f.hasFileExtension(".solen"))
+                                              f = f.withFileExtension(".solen");
+                                          processor_.saveUserPresetToFile(f);
+                                          syncFromProcessor();
+                                      }
+                                  });
+    };
+    presetBrowser_.onLoadUserPreset = [this]() {
+        fileChooser_ = std::make_unique<juce::FileChooser>("Load Solen Preset (.solen)", juce::File{}, "*.solen");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile()) {
+                                          processor_.loadUserPresetFromFile(f);
+                                          syncFromProcessor();
+                                      }
+                                  });
+    };
+    addChildComponent(presetBrowser_);
+
+    // Default 1060 x 740 (<= 760 px tall to fit MacBook Air ~800 px usable height), resizable
     setResizable(true, true);
-    setResizeLimits(920, 650, 1600, 1100);
-    setSize(1040, 730);
+    setResizeLimits(960, 650, 1600, 1100);
+    setSize(1060, 740);
 
     syncFromProcessor();
     updateTabVisibility();
@@ -690,9 +822,10 @@ XoxicoaSolenEditor::~XoxicoaSolenEditor()
 
 void XoxicoaSolenEditor::setActiveTab(int tabIdx)
 {
-    activeTab_ = std::clamp(tabIdx, 0, 3);
+    activeTab_ = std::clamp(tabIdx, 0, 4);
     if (activeTab_ == 1) waveEditor_.reloadFromProcessor();
     if (activeTab_ == 2 && modMatrixPanel_) modMatrixPanel_->rebuildRows();
+    if (activeTab_ == 4) presetBrowser_.setActivePreset(processor_.getCurrentFactoryPresetIndex(), processor_.getActiveEngineSummary());
     if (activeTab_ == 3) rebuildFxOrderBar();
     updateTabVisibility();
     repaint();
@@ -704,8 +837,9 @@ void XoxicoaSolenEditor::updateTabVisibility()
     waveEditor_.setVisible(activeTab_ == 1);
     modPage_.setVisible(activeTab_ == 2);
     fxPage_.setVisible(activeTab_ == 3);
+    presetBrowser_.setVisible(activeTab_ == 4);
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         auto& b = tabBtns_[static_cast<size_t>(i)];
         b.setColour(juce::TextButton::buttonColourId, i == activeTab_ ? Palette::terracotta : Palette::bgCream);
         b.setColour(juce::TextButton::textColourOffId, i == activeTab_ ? Palette::bgCream : Palette::inkDark);
@@ -779,7 +913,15 @@ void XoxicoaSolenEditor::syncFromProcessor()
 
     favBtn_.setColour(juce::TextButton::buttonColourId, extra.isFavorite ? Palette::terracotta : Palette::bgCream);
     favBtn_.setColour(juce::TextButton::textColourOffId, extra.isFavorite ? Palette::bgCream : Palette::inkDark);
-    statusLbl_.setText(extra.patchName + "  |  " + processor_.getStatusText(), juce::dontSendNotification);
+    const auto st = processor_.getStatusText();
+    const juce::String statusLine = st.startsWith(extra.patchName) ? st : (extra.patchName + "  |  " + st);
+    statusLbl_.setText(statusLine, juce::dontSendNotification);
+    presetNameBtn_.setButtonText(extra.patchName);
+
+    const int fxCount = processor_.getActiveFxCount();
+    tabBtns_[3].setButtonText(fxCount > 0 ? ("FX (" + juce::String(fxCount) + ")") : "FX");
+    filterDisplay_.repaint();
+    presetBrowser_.setActivePreset(processor_.getCurrentFactoryPresetIndex(), processor_.getActiveEngineSummary());
 
     rebuildFxOrderBar();
     updateModIndicators();
@@ -797,6 +939,7 @@ void XoxicoaSolenEditor::refreshDisplays()
 void XoxicoaSolenEditor::timerCallback()
 {
     scope_.repaint();
+    if (activeTab_ == 0) filterDisplay_.repaint();
     const uint64_t rev = processor_.getPatchRevision();
     if (rev != lastRevision_) {
         lastRevision_ = rev;
@@ -823,7 +966,7 @@ void XoxicoaSolenEditor::paint(juce::Graphics& g)
     g.drawText("XOXICOA SOLEN", 12, 8, 155, 22, juce::Justification::centredLeft);
     g.setColour(Palette::terracotta);
     g.setFont(juce::FontOptions(10.5f).withStyle("Bold"));
-    g.drawText("v0.4 FULL ENGINE", 12, 29, 145, 16, juce::Justification::centredLeft);
+    g.drawText("v0.5 STUDIO", 12, 29, 130, 16, juce::Justification::centredLeft);
 
     // Persistent Generate & Macro Strip background
     auto genStrip = getLocalBounds().withTrimmedTop(58).removeFromTop(96).reduced(10, 0);
@@ -887,18 +1030,25 @@ void XoxicoaSolenEditor::resized()
 
     // --- Top Bar (54 px) ---
     auto topBar = area.removeFromTop(54).reduced(10, 8);
-    topBar.removeFromLeft(150); // brand
-    for (int i = 0; i < 4; ++i) {
-        tabBtns_[static_cast<size_t>(i)].setBounds(topBar.removeFromLeft(82).reduced(2));
+    topBar.removeFromLeft(138); // brand
+    static constexpr int kTabWidths[5] = { 62, 56, 48, 58, 70 };
+    for (int i = 0; i < 5; ++i) {
+        tabBtns_[static_cast<size_t>(i)].setBounds(topBar.removeFromLeft(kTabWidths[i]).reduced(1, 2));
     }
-    topBar.removeFromLeft(10);
-    qualityBox_.setBounds(topBar.removeFromLeft(110).reduced(2));
-    tuningBox_.setBounds(topBar.removeFromLeft(126).reduced(2));
-    loadSclBtn_.setBounds(topBar.removeFromLeft(40).reduced(2));
+    topBar.removeFromLeft(6);
+    prevPresetBtn_.setBounds(topBar.removeFromLeft(22).reduced(1, 2));
+    presetNameBtn_.setBounds(topBar.removeFromLeft(134).reduced(1, 2));
+    nextPresetBtn_.setBounds(topBar.removeFromLeft(22).reduced(1, 2));
+    topBar.removeFromLeft(6);
 
-    scope_.setBounds(topBar.removeFromRight(120).reduced(2));
-    topBar.removeFromRight(6);
-    masterKnob_->setBounds(topBar.removeFromRight(66).expanded(0, 6));
+    scope_.setBounds(topBar.removeFromRight(96).reduced(1, 2));
+    topBar.removeFromRight(4);
+    masterKnob_->setBounds(topBar.removeFromRight(62).expanded(0, 6));
+    topBar.removeFromRight(4);
+
+    loadSclBtn_.setBounds(topBar.removeFromRight(34).reduced(1, 2));
+    tuningBox_.setBounds(topBar.removeFromRight(std::min(96, std::max(72, topBar.getWidth() / 2))).reduced(1, 2));
+    qualityBox_.setBounds(topBar.reduced(1, 2));
 
     // --- Persistent Generate & Macro Strip (96 px) ---
     area.removeFromTop(4);
@@ -948,6 +1098,7 @@ void XoxicoaSolenEditor::resized()
     waveEditor_.setBounds(content.withTrimmedTop(20));
     modPage_.setBounds(content);
     fxPage_.setBounds(content);
+    presetBrowser_.setBounds(content);
 
     // Layout Tab 0: SYNTH
     {
@@ -965,7 +1116,7 @@ void XoxicoaSolenEditor::resized()
             modeBox.setBounds(comboRow.removeFromLeft(94).reduced(1));
             comboRow.removeFromLeft(4);
             if (extraBtn != nullptr) {
-                extraBtn->setBounds(comboRow.removeFromRight(74).reduced(1));
+                extraBtn->setBounds(comboRow.removeFromRight(88).reduced(1));
                 comboRow.removeFromRight(4);
             }
             tblBox.setBounds(comboRow.reduced(1));
@@ -1011,16 +1162,18 @@ void XoxicoaSolenEditor::resized()
         {
             auto c = b.removeFromLeft(w2).reduced(10, 8);
             c.removeFromTop(18);
-            auto cr = c.removeFromTop(24);
+            auto cr = c.removeFromTop(22);
             fltTypeBox_.setBounds(cr.removeFromLeft(cr.getWidth() / 2).reduced(1));
             fltSplitBox_.setBounds(cr.reduced(1));
-            c.removeFromTop(6);
+            c.removeFromTop(4);
+            filterDisplay_.setBounds(c.removeFromTop(38));
+            c.removeFromTop(4);
             auto r1 = c.removeFromTop(c.getHeight() / 2);
             auto r2 = c;
-            fltCutK_->setBounds(r1.removeFromLeft(r1.getWidth() / 2).reduced(2));
-            fltResoK_->setBounds(r1.reduced(2));
-            fltEnvK_->setBounds(r2.removeFromLeft(r2.getWidth() / 2).reduced(2));
-            fltDriveK_->setBounds(r2.reduced(2));
+            fltCutK_->setBounds(r1.removeFromLeft(r1.getWidth() / 2).reduced(2, 1));
+            fltResoK_->setBounds(r1.reduced(2, 1));
+            fltEnvK_->setBounds(r2.removeFromLeft(r2.getWidth() / 2).reduced(2, 1));
+            fltDriveK_->setBounds(r2.reduced(2, 1));
         }
         b.removeFromLeft(8);
 
