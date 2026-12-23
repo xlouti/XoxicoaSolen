@@ -185,11 +185,22 @@ private:
     std::atomic<uint64_t> patchRevision_{ 1 };
     std::atomic<uint64_t> seedCounter_{ 0x501E300012345678ULL };
 
+    class GenWorkerThread final : public juce::Thread {
+    public:
+        // macOS secondary pthreads default to 512 KB; give the generator worker a generous 4 MB stack.
+        static constexpr size_t kStackSizeBytes = 4 * 1024 * 1024;
+        explicit GenWorkerThread(XoxicoaSolenProcessor& owner)
+            : juce::Thread("SolenGenWorker", kStackSizeBytes), owner_(owner) {}
+        void run() override { owner_.workerLoop(); }
+    private:
+        XoxicoaSolenProcessor& owner_;
+    };
+
     std::mutex workerMutex_;
     std::condition_variable workerCv_;
     bool hasPendingJob_ = false;
     GenJob pendingJob_;
-    std::thread workerThread_;
+    GenWorkerThread workerThread_{ *this };
 
     // Undo / Redo / History / Favorites / Breed B (message-thread / mutex-guarded)
     mutable std::mutex libraryMutex_;

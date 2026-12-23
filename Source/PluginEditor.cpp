@@ -966,7 +966,7 @@ void XoxicoaSolenEditor::paint(juce::Graphics& g)
     g.drawText("XOXICOA SOLEN", 12, 8, 155, 22, juce::Justification::centredLeft);
     g.setColour(Palette::terracotta);
     g.setFont(juce::FontOptions(10.5f).withStyle("Bold"));
-    g.drawText("v1.0 STUDIO", 12, 29, 130, 16, juce::Justification::centredLeft);
+    g.drawText("v1.0.1 STUDIO", 12, 29, 130, 16, juce::Justification::centredLeft);
 
     // Persistent Generate & Macro Strip background
     auto genStrip = getLocalBounds().withTrimmedTop(58).removeFromTop(96).reduced(10, 0);

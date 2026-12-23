@@ -126,7 +126,7 @@ XoxicoaSolenProcessor::XoxicoaSolenProcessor()
 
     loadPersistentFavorites();
     publishRuntimePatchData(extraState_);
-    workerThread_ = std::thread([this]() { workerLoop(); });
+    workerThread_.startThread(juce::Thread::Priority::normal);
 }
 
 XoxicoaSolenProcessor::~XoxicoaSolenProcessor()
@@ -135,8 +135,7 @@ XoxicoaSolenProcessor::~XoxicoaSolenProcessor()
     cancelRequested_.store(true, std::memory_order_release);
     shutdownRequested_.store(true, std::memory_order_release);
     workerCv_.notify_all();
-    if (workerThread_.joinable())
-        workerThread_.join();
+    workerThread_.stopThread(5000);
 }
 
 void XoxicoaSolenProcessor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/)
@@ -289,7 +288,7 @@ solen::EngineParams XoxicoaSolenProcessor::readParams() const noexcept
 void XoxicoaSolenProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
-    audioInBlock_.fetch_add(1, std::memory_order_acquire);
+    audioInBlock_.fetch_add(1, std::memory_order_seq_cst);
     if (auto* ph = getPlayHead()) {
         if (auto pos = ph->getPosition()) {
             if (auto bpmOpt = pos->getBpm()) {
@@ -298,9 +297,9 @@ void XoxicoaSolenProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             }
         }
     }
-    const auto* rpd = activePatchData_.load(std::memory_order_acquire);
+    const auto* rpd = activePatchData_.load(std::memory_order_seq_cst);
     engine_.processBlock(buffer, midiMessages, readParams(), rpd);
-    audioInBlock_.fetch_sub(1, std::memory_order_release);
+    audioInBlock_.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 juce::AudioProcessorEditor* XoxicoaSolenProcessor::createEditor()
@@ -366,10 +365,10 @@ void XoxicoaSolenProcessor::publishRuntimePatchData(const solen::ExtraPluginStat
     std::lock_guard<std::mutex> lock(patchDataMutex_);
     auto prev = currentPatchData_;
     currentPatchData_ = next;
-    activePatchData_.store(next.get(), std::memory_order_release);
+    activePatchData_.store(next.get(), std::memory_order_seq_cst);
     if (prev)
         retiredPatchData_.push_back(std::move(prev));
-    if (audioInBlock_.load(std::memory_order_acquire) == 0 && retiredPatchData_.size() > 2)
+    if (audioInBlock_.load(std::memory_order_seq_cst) == 0 && retiredPatchData_.size() > 2)
         retiredPatchData_.clear();
     else if (retiredPatchData_.size() > 24)
         retiredPatchData_.pop_front();
@@ -377,7 +376,7 @@ void XoxicoaSolenProcessor::publishRuntimePatchData(const solen::ExtraPluginStat
 
 void XoxicoaSolenProcessor::pruneRetiredPatchData()
 {
-    if (audioInBlock_.load(std::memory_order_acquire) == 0) {
+    if (audioInBlock_.load(std::memory_order_seq_cst) == 0) {
         std::lock_guard<std::mutex> lock(patchDataMutex_);
         retiredPatchData_.clear();
     }

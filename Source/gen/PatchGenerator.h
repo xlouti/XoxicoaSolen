@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -718,7 +719,7 @@ public:
         static const std::vector<AudioFingerprint> fps = []() {
             std::vector<AudioFingerprint> out;
             out.reserve(kNumSoundTypes * 2);
-            SolenEngine eng;
+            auto eng = std::make_unique<SolenEngine>();
             for (int t = 0; t < kNumSoundTypes; ++t) {
                 for (int k = 0; k < 2; ++k) {
                     GeneratorControls c;
@@ -738,7 +739,7 @@ public:
                     rpd.numModRoutes = std::min(static_cast<int>(rec.modRoutes.size()), kMaxModRoutes);
                     for (int mr = 0; mr < rpd.numModRoutes; ++mr)
                         rpd.modRoutes[static_cast<size_t>(mr)] = rec.modRoutes[static_cast<size_t>(mr)];
-                    auto rep = AudioScorer::evaluatePatch(eng, rec.params, &rpd, rec.type);
+                    auto rep = AudioScorer::evaluatePatch(*eng, rec.params, &rpd, rec.type);
                     if (rep.fingerprint.valid)
                         out.push_back(rep.fingerprint);
                 }
@@ -776,7 +777,7 @@ public:
     {
         const auto t0 = std::chrono::steady_clock::now();
         stats = {};
-        SolenEngine eng;
+        auto eng = std::make_unique<SolenEngine>();
         PatchRecipe best;
         bool haveBest = false;
 
@@ -807,7 +808,7 @@ public:
             rpd.macros = cand.macros;
             rpd.hasMacroRoutes = true;
 
-            ScoreReport rep = AudioScorer::evaluatePatch(eng, cand.params, &rpd, cand.type);
+            ScoreReport rep = AudioScorer::evaluatePatch(*eng, cand.params, &rpd, cand.type);
             ++stats.candidatesTried;
 
             if (!rep.passed) {
@@ -859,7 +860,7 @@ public:
     {
         const auto t0 = std::chrono::steady_clock::now();
         stats = {};
-        SolenEngine eng;
+        auto eng = std::make_unique<SolenEngine>();
         PatchRecipe best;
         bool haveBest = false;
 
@@ -918,7 +919,7 @@ public:
             rpd.macros = cand.macros;
             rpd.hasMacroRoutes = true;
 
-            ScoreReport rep = AudioScorer::evaluatePatch(eng, cand.params, &rpd, cand.type);
+            ScoreReport rep = AudioScorer::evaluatePatch(*eng, cand.params, &rpd, cand.type);
             ++stats.candidatesTried;
             if (!rep.passed) {
                 ++stats.candidatesRejected;
@@ -956,7 +957,7 @@ public:
     {
         const auto t0 = std::chrono::steady_clock::now();
         stats = {};
-        SolenEngine eng;
+        auto eng = std::make_unique<SolenEngine>();
         PatchRecipe best;
         bool haveBest = false;
 
@@ -1014,7 +1015,7 @@ public:
             rpd.macros = cand.macros;
             rpd.hasMacroRoutes = true;
 
-            ScoreReport rep = AudioScorer::evaluatePatch(eng, cand.params, &rpd, cand.type);
+            ScoreReport rep = AudioScorer::evaluatePatch(*eng, cand.params, &rpd, cand.type);
             ++stats.candidatesTried;
             if (!rep.passed) {
                 ++stats.candidatesRejected;
@@ -1093,8 +1094,8 @@ public:
         juce::AudioBuffer<float> buf(2, totalSamples);
         buf.clear();
 
-        SolenEngine eng;
-        eng.prepare(sampleRate);
+        auto eng = std::make_unique<SolenEngine>();
+        eng->prepare(sampleRate);
 
         const int block = 256;
         for (int pos = 0; pos < totalSamples; pos += block) {
@@ -1105,7 +1106,7 @@ public:
                 midi.addEvent(juce::MidiMessage::noteOn(1, midiNote, 0.90f), 0);
             if (holdSamples >= pos && holdSamples < pos + n)
                 midi.addEvent(juce::MidiMessage::noteOff(1, midiNote), holdSamples - pos);
-            eng.processBlock(sub, midi, params, patchData);
+            eng->processBlock(sub, midi, params, patchData);
         }
 
         if (normalizeToTargetRms) {

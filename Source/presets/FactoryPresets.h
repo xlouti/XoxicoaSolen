@@ -5,6 +5,7 @@
 #include "../gen/WavetableGenerator.h"
 #include "../gen/AudioScorer.h"
 #include <array>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -99,7 +100,7 @@ public:
 
     // Lazily computes and caches fingerprints for all 18 presets of a given SoundType
     // so Generate can reject near-duplicates against the factory library with near-zero overhead.
-    const std::vector<AudioFingerprint>& getFingerprintsForType(SoundType type) const
+    std::vector<AudioFingerprint> getFingerprintsForType(SoundType type) const
     {
         const int ti = std::clamp(static_cast<int>(type), 0, kNumSoundTypes - 1);
         std::lock_guard<std::mutex> lk(fpMutex_);
@@ -107,13 +108,13 @@ public:
         if (!cache.empty())
             return cache;
 
-        SolenEngine eng;
+        auto eng = std::make_unique<SolenEngine>();
         const int start = ti * kPresetsPerType;
         cache.reserve(kPresetsPerType);
         for (int i = 0; i < kPresetsPerType; ++i) {
             auto rec = buildRecipe(start + i);
             RuntimePatchData rpd = buildRuntimeDataForRecipe(rec);
-            auto rep = AudioScorer::evaluatePatch(eng, rec.params, &rpd, rec.type);
+            auto rep = AudioScorer::evaluatePatch(*eng, rec.params, &rpd, rec.type);
             if (rep.fingerprint.valid)
                 cache.push_back(rep.fingerprint);
         }
